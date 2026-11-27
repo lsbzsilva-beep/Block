@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Backpack,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -11,11 +12,14 @@ import {
   Flashlight,
   Grid,
   Hammer,
+  KeyRound,
   Map as MapIcon,
   Maximize2,
   Minimize2,
+  Moon,
   MousePointer2,
   Move,
+  Package,
   Pencil,
   Play,
   RotateCcw,
@@ -23,6 +27,7 @@ import {
   ShieldAlert,
   Skull,
   Sparkles,
+  Sun,
   Trash2,
   Undo2,
   Upload,
@@ -31,18 +36,25 @@ import {
   VolumeX,
   Wand2,
   Wrench,
+  X,
   Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { GameEngine } from './game/engine';
 import {
+  KEY_LABELS,
   MAP_CATALOG,
+  WEAPON_STATS,
   type BannerMessage,
   type EditorStateSnapshot,
   type HudSnapshot,
+  type LootType,
   type MapItemCategory,
+  type WeaponId,
 } from './game/types';
+
+const WEAPON_ORDER: WeaponId[] = ['m4', 'shotgun', 'rifle', 'crowbar'];
 
 const INITIAL_HUD: HudSnapshot = {
   hp: 100,
@@ -55,6 +67,9 @@ const INITIAL_HUD: HudSnapshot = {
   kills: 0,
   grenades: 2,
   weaponLevel: 1,
+  activeWeapon: 'm4',
+  unlockedWeapons: ['m4'],
+  keys: [],
   ammoClip: 30,
   maxClip: 30,
   ammoReserve: 120,
@@ -67,8 +82,19 @@ const INITIAL_HUD: HudSnapshot = {
   isNight: false,
   zoneName: 'Praça Central · Abrigo',
   nearWorkbench: false,
+  interactPrompt: null,
   threatAlert: null,
   bashReady: true,
+  backpack: {
+    food: 1,
+    water: 1,
+    medkit: 1,
+    ammo: 0,
+    scrap: 3,
+    grenade: 2,
+  },
+  backpackUsed: 8,
+  backpackMax: 24,
 };
 
 const INITIAL_EDITOR: EditorStateSnapshot = {
@@ -122,6 +148,113 @@ function VoxelHeart({ state }: { state: 'full' | 'half' | 'empty' }) {
   );
 }
 
+function VoxelItemIcon({ type }: { type: LootType }) {
+  switch (type) {
+    case 'medkit':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="5" y="2" width="6" height="2" fill="#475569" />
+          <rect x="2" y="4" width="12" height="10" fill="#1e293b" />
+          <rect x="3" y="5" width="10" height="8" fill="#e2e8f0" />
+          <rect x="3" y="11" width="10" height="2" fill="#cbd5e1" />
+          <rect x="7" y="6" width="2" height="6" fill="#dc2626" />
+          <rect x="5" y="8" width="6" height="2" fill="#dc2626" />
+        </svg>
+      );
+    case 'food':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="3" y="2" width="10" height="12" fill="#292524" />
+          <rect x="4" y="3" width="8" height="2" fill="#94a3b8" />
+          <rect x="4" y="5" width="8" height="6" fill="#d97706" />
+          <rect x="4" y="7" width="8" height="2" fill="#f59e0b" />
+          <rect x="4" y="11" width="8" height="2" fill="#64748b" />
+          <rect x="6" y="6" width="4" height="3" fill="#fef3c7" />
+        </svg>
+      );
+    case 'water':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="6" y="1" width="4" height="2" fill="#1d4ed8" />
+          <rect x="5" y="3" width="6" height="2" fill="#bae6fd" />
+          <rect x="4" y="5" width="8" height="9" fill="#0c4a6e" />
+          <rect x="5" y="6" width="6" height="7" fill="#38bdf8" />
+          <rect x="5" y="8" width="6" height="2" fill="#0284c7" />
+          <rect x="6" y="6" width="1" height="5" fill="#e0f2fe" />
+        </svg>
+      );
+    case 'ammo':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="2" y="4" width="12" height="10" fill="#1c1917" />
+          <rect x="3" y="5" width="10" height="8" fill="#4d7c0f" />
+          <rect x="3" y="5" width="10" height="2" fill="#65a30d" />
+          <rect x="5" y="8" width="2" height="4" fill="#facc15" />
+          <rect x="8" y="8" width="2" height="4" fill="#facc15" />
+          <rect x="11" y="8" width="1" height="4" fill="#eab308" />
+          <rect x="5" y="7" width="2" height="1" fill="#ca8a04" />
+          <rect x="8" y="7" width="2" height="1" fill="#ca8a04" />
+        </svg>
+      );
+    case 'grenade':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="6" y="2" width="4" height="2" fill="#78716c" />
+          <rect x="9" y="3" width="3" height="2" fill="#ef4444" />
+          <rect x="4" y="4" width="8" height="10" fill="#1a2e05" />
+          <rect x="5" y="5" width="6" height="8" fill="#4d7c0f" />
+          <rect x="5" y="7" width="6" height="1" fill="#365314" />
+          <rect x="5" y="10" width="6" height="1" fill="#365314" />
+          <rect x="7" y="5" width="1" height="8" fill="#365314" />
+          <rect x="6" y="6" width="1" height="1" fill="#a3e635" />
+        </svg>
+      );
+    case 'scrap':
+      return (
+        <svg viewBox="0 0 16 16" className="w-10 h-10 drop-shadow-[0_2px_2px_rgba(0,0,0,0.85)]">
+          <rect x="3" y="3" width="10" height="10" fill="#1e293b" />
+          <rect x="4" y="4" width="8" height="8" fill="#64748b" />
+          <rect x="5" y="5" width="6" height="2" fill="#94a3b8" />
+          <rect x="4" y="9" width="8" height="3" fill="#475569" />
+          <rect x="6" y="6" width="4" height="4" fill="#cbd5e1" />
+          <rect x="7" y="7" width="2" height="2" fill="#334155" />
+        </svg>
+      );
+  }
+}
+
+function InteractPromptIcon({ kind }: { kind: NonNullable<HudSnapshot['interactPrompt']>['kind'] }) {
+  if (kind === 'workbench') return <Wrench className="w-4 h-4 shrink-0" />;
+  if (kind === 'loot') return <Package className="w-4 h-4 shrink-0" />;
+  if (kind === 'campfire') return <Flame className="w-4 h-4 shrink-0 text-amber-300" />;
+  if (kind === 'weapon_pickup') return <Crosshair className="w-4 h-4 shrink-0 text-purple-200" />;
+  if (kind === 'key_pickup') return <KeyRound className="w-4 h-4 shrink-0 text-amber-300" />;
+  return (
+    <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0 fill-current">
+      {kind === 'door' ? (
+        <>
+          <rect x="3" y="1" width="10" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="5" y="3" width="6" height="10" opacity="0.35" />
+          <rect x="9" y="7" width="2" height="2" />
+        </>
+      ) : kind === 'safe' ? (
+        <>
+          <rect x="2" y="2" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="8" cy="8" r="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+          <rect x="11" y="6" width="1.5" height="4" />
+        </>
+      ) : (
+        <>
+          <rect x="2" y="3" width="12" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <rect x="3" y="7" width="10" height="1.5" />
+          <rect x="6" y="5" width="4" height="1.2" />
+          <rect x="6" y="9.5" width="4" height="1.2" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
@@ -136,6 +269,7 @@ export default function App() {
   const pinchDistRef = useRef<number | null>(null);
   const zoomHoldTimerRef = useRef<number | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const lastPointerTapRef = useRef<number>(0);
 
   const [screen, setScreen] = useState<'start' | 'playing' | 'gameover' | 'editor'>('start');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
@@ -146,6 +280,7 @@ export default function App() {
   const [editorToast, setEditorToast] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
+  const [backpackOpen, setBackpackOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [banner, setBanner] = useState<BannerMessage | null>(null);
   const [flashKind, setFlashKind] = useState<'none' | 'damage' | 'pickup' | 'toxic'>('none');
@@ -182,10 +317,20 @@ export default function App() {
         hitTimeout = window.setTimeout(() => setHitState('none'), 120);
       },
       onGameOver: (reason, day, kills) => {
+        setBackpackOpen(false);
+        setWorkbenchOpen(false);
         setGameOverInfo({ reason, day, kills });
         setScreen('gameover');
       },
-      onWorkbenchToggle: (open) => setWorkbenchOpen(open),
+      onWorkbenchToggle: (open) => {
+        if (open) setBackpackOpen(false);
+        setWorkbenchOpen(open);
+      },
+      onBackpackToggle: (open) => {
+        setWorkbenchOpen(false);
+        setBackpackOpen(open);
+        engine.setPauseOverlay(open);
+      },
       onEditorChange: (nextEditor) => setEditorState(nextEditor),
     });
 
@@ -282,7 +427,16 @@ export default function App() {
     }
   };
 
+  const toggleBackpackModal = (force?: boolean) => {
+    const next = force ?? !backpackOpen;
+    if (next) setWorkbenchOpen(false);
+    setBackpackOpen(next);
+    engineRef.current?.setPauseOverlay(next);
+  };
+
   const handleStartGame = () => {
+    setBackpackOpen(false);
+    setWorkbenchOpen(false);
     setScreen('playing');
     engineRef.current?.startNewGame();
   };
@@ -290,6 +444,7 @@ export default function App() {
   const handleOpenEditor = () => {
     setConfirmAction(null);
     setWorkbenchOpen(false);
+    setBackpackOpen(false);
     setScreen('editor');
     engineRef.current?.enterMapEditor();
   };
@@ -351,6 +506,20 @@ export default function App() {
     engineRef.current.sound.init();
     setMuted(engineRef.current.sound.toggleMute());
   };
+
+  const tapHandlers = (action: () => void) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      lastPointerTapRef.current = performance.now();
+      action();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (e.detail === 0 || performance.now() - lastPointerTapRef.current > 650) {
+        action();
+      }
+    },
+  });
 
   // Virtual Joystick handlers
   const updateJoystick = (clientX: number, clientY: number) => {
@@ -414,7 +583,7 @@ export default function App() {
         onWheel={(e) => {
           if (screen === 'editor') {
             engineRef.current?.onEditorWheel(e.deltaY);
-          } else if (screen === 'playing' && !workbenchOpen) {
+          } else if (screen === 'playing' && !workbenchOpen && !backpackOpen) {
             engineRef.current?.adjustGameplayZoom(e.deltaY > 0 ? 5 : -5);
           }
         }}
@@ -435,7 +604,7 @@ export default function App() {
             }
             return;
           }
-          if (screen !== 'playing' || workbenchOpen) return;
+          if (screen !== 'playing' || workbenchOpen || backpackOpen) return;
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i];
             if (lookTouchIdRef.current === null && t.identifier !== joystickTouchIdRef.current) {
@@ -466,7 +635,7 @@ export default function App() {
             }
             return;
           }
-          if (screen !== 'playing' || workbenchOpen) return;
+          if (screen !== 'playing' || workbenchOpen || backpackOpen) return;
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i];
             if (t.identifier === lookTouchIdRef.current) {
@@ -537,7 +706,7 @@ export default function App() {
       )}
 
       {/* Center Reticle */}
-      {screen === 'playing' && !workbenchOpen && (
+      {screen === 'playing' && !workbenchOpen && !backpackOpen && (
         <div
           className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 pointer-events-none z-10 transition-opacity duration-150 ${
             hitState === 'crit' ? 'hit-crit' : hitState === 'hit' ? 'hit-active' : ''
@@ -565,7 +734,7 @@ export default function App() {
               <div className="flex items-center gap-1.5 text-[11px] text-stone-300 mt-0.5 leading-tight">
                 <span className="inline-block w-2.5 h-2.5 border border-stone-400 shrink-0" />
                 <span className="truncate">
-                  {hud.nearWorkbench ? 'Use a Bancada (E)' : 'Explore e encontre abrigo'}
+                  {hud.interactPrompt ? `${hud.interactPrompt.label} (E)` : 'Explore e encontre abrigo'}
                 </span>
               </div>
             </div>
@@ -573,8 +742,8 @@ export default function App() {
             <div className="px-0.5 text-[11px] font-mono-hud text-stone-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <button
                 type="button"
-                onClick={() => engineRef.current?.cycleTimePreset()}
-                className={`pointer-events-auto cursor-pointer hover:underline ${
+                {...tapHandlers(() => engineRef.current?.cycleTimePreset())}
+                className={`pointer-events-auto touch-none cursor-pointer hover:underline ${
                   hud.isNight ? 'text-red-300 font-semibold' : 'text-amber-200 font-semibold'
                 }`}
                 title="Clique para alternar Pôr do Sol / Dia / Noite"
@@ -591,30 +760,60 @@ export default function App() {
             <div className="px-0.5 text-[11px] text-stone-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] truncate">
               {hud.zoneName}
             </div>
+            {hud.keys.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 px-0.5">
+                {hud.keys.map((k) => (
+                  <span
+                    key={k}
+                    className="inline-flex items-center gap-1 bg-amber-950/80 border border-amber-500/70 px-1.5 py-0.5 rounded-sm text-[10px] font-mono-hud text-amber-200"
+                  >
+                    <KeyRound className="w-2.5 h-2.5 text-amber-300" />
+                    {KEY_LABELS[k]}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Top-Right: Fullscreen + Editor + Audio Toggle + Minimap + Gameplay Zoom +/- */}
+          {/* Top-Right: Day/Night + Fullscreen + Editor + Audio Toggle + Minimap + Gameplay Zoom +/- */}
           <div className="fixed top-3 right-3 sm:top-4 sm:right-4 flex flex-col items-end gap-1.5">
             <div className="flex items-start gap-1.5">
               <button
-                onClick={handleToggleFullscreen}
-                className="pointer-events-auto bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-stone-100 cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.toggleDayNight())}
+                className={`pointer-events-auto touch-none border rounded-sm px-2 py-2 flex items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                  hud.isNight
+                    ? 'bg-amber-900/80 hover:bg-amber-800 border-amber-400/80 text-amber-200'
+                    : 'bg-indigo-950/85 hover:bg-indigo-900 border-indigo-400/80 text-indigo-100'
+                }`}
+                title={hud.isNight ? 'Mudar para Dia' : 'Mudar para Noite'}
+              >
+                {hud.isNight ? <Sun className="w-4 h-4 text-amber-300" /> : <Moon className="w-4 h-4 text-indigo-300" />}
+                <span className="hidden sm:inline">{hud.isNight ? 'Dia' : 'Noite'}</span>
+              </button>
+
+              <button
+                type="button"
+                {...tapHandlers(handleToggleFullscreen)}
+                className="pointer-events-auto touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-stone-100 cursor-pointer"
                 title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia mobile'}
               >
                 {isFullscreen ? <Minimize2 className="w-4 h-4 text-amber-300" /> : <Maximize2 className="w-4 h-4 text-stone-200" />}
               </button>
 
               <button
-                onClick={handleOpenEditor}
-                className="pointer-events-auto bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-sky-300 cursor-pointer"
+                type="button"
+                {...tapHandlers(handleOpenEditor)}
+                className="pointer-events-auto touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-sky-300 cursor-pointer"
                 title="Editor de Mapa"
               >
                 <Pencil className="w-4 h-4" />
               </button>
 
               <button
-                onClick={handleToggleMute}
-                className="pointer-events-auto bg-black/55 hover:bg-black/80 border border-stone-600/80 rounded-sm p-2 text-stone-100 cursor-pointer"
+                type="button"
+                {...tapHandlers(handleToggleMute)}
+                className="pointer-events-auto touch-none bg-black/55 hover:bg-black/80 border border-stone-600/80 rounded-sm p-2 text-stone-100 cursor-pointer"
                 title={muted ? 'Ativar áudio' : 'Silenciar áudio'}
               >
                 {muted ? <VolumeX className="w-4 h-4 text-red-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
@@ -631,38 +830,26 @@ export default function App() {
             {/* Compact Zoom Controls below Minimap */}
             <div className="flex items-center gap-1 pointer-events-auto">
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.adjustGameplayZoom(7);
-                }}
-                onClick={() => engineRef.current?.adjustGameplayZoom(7)}
-                className="bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-2 py-1 text-stone-200 flex items-center gap-1 text-[10px] font-semibold cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.adjustGameplayZoom(7))}
+                className="touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-2 py-1 text-stone-200 flex items-center gap-1 text-[10px] font-semibold cursor-pointer"
                 title="Diminuir Zoom (FOV mais aberto)"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
                 <span>-</span>
               </button>
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.resetGameplayZoom();
-                }}
-                onClick={() => engineRef.current?.resetGameplayZoom()}
-                className="bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-1.5 py-1 text-stone-300 text-[10px] font-mono-hud cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.resetGameplayZoom())}
+                className="touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-1.5 py-1 text-stone-300 text-[10px] font-mono-hud cursor-pointer"
                 title="Resetar Zoom"
               >
                 1x
               </button>
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.adjustGameplayZoom(-7);
-                }}
-                onClick={() => engineRef.current?.adjustGameplayZoom(-7)}
-                className="bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-2 py-1 text-stone-200 flex items-center gap-1 text-[10px] font-semibold cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.adjustGameplayZoom(-7))}
+                className="touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm px-2 py-1 text-stone-200 flex items-center gap-1 text-[10px] font-semibold cursor-pointer"
                 title="Aumentar Zoom"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
@@ -690,15 +877,27 @@ export default function App() {
             </div>
           )}
 
-          {/* Workbench Contextual Button */}
-          {hud.nearWorkbench && !workbenchOpen && (
+          {/* Unified Contextual Interact Button (Loot / Door / Drawer / Trunk / Workbench) */}
+          {hud.interactPrompt && !workbenchOpen && !backpackOpen && (
             <div className="fixed bottom-28 sm:bottom-32 left-1/2 -translate-x-1/2 pointer-events-auto">
               <button
-                onClick={() => engineRef.current?.setModalOpen(true)}
-                className="bg-emerald-700 hover:bg-emerald-600 border-2 border-emerald-300 text-white px-3.5 py-1.5 rounded-sm font-semibold text-xs sm:text-sm flex items-center gap-1.5 shadow-xl cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.interact())}
+                className={`touch-none border-2 text-white px-4 py-2 rounded-sm font-semibold text-xs sm:text-sm flex items-center gap-2 shadow-xl cursor-pointer whitespace-nowrap active:scale-95 ${
+                  hud.interactPrompt.kind === 'loot' || hud.interactPrompt.kind === 'key_pickup'
+                    ? 'bg-amber-700/95 hover:bg-amber-600 border-amber-300'
+                    : hud.interactPrompt.kind === 'workbench' || hud.interactPrompt.kind === 'campfire'
+                      ? 'bg-emerald-700/95 hover:bg-emerald-600 border-emerald-300'
+                      : hud.interactPrompt.kind === 'weapon_pickup'
+                        ? 'bg-purple-800/95 hover:bg-purple-700 border-purple-300'
+                        : 'bg-sky-800/95 hover:bg-sky-700 border-sky-300'
+                }`}
               >
-                <Wrench className="w-3.5 h-3.5" />
-                Bancada (E)
+                <InteractPromptIcon kind={hud.interactPrompt.kind} />
+                <span className="px-1.5 py-0.5 rounded bg-black/40 border border-white/30 font-mono-hud text-[11px] font-bold">
+                  E
+                </span>
+                <span>{hud.interactPrompt.label}</span>
               </button>
             </div>
           )}
@@ -711,6 +910,33 @@ export default function App() {
                 Sangramento ativo
               </div>
             )}
+
+            {/* Compact Weapon Switcher Chips (1-4) */}
+            <div className="pointer-events-auto flex items-center gap-1">
+              {WEAPON_ORDER.map((wid, idx) => {
+                const unlocked = hud.unlockedWeapons.includes(wid);
+                const active = hud.activeWeapon === wid;
+                const wInfo = WEAPON_STATS[wid];
+                return (
+                  <button
+                    key={wid}
+                    type="button"
+                    disabled={!unlocked}
+                    {...tapHandlers(() => unlocked && engineRef.current?.switchWeapon(wid))}
+                    className={`touch-none px-1.5 py-0.5 rounded-sm border text-[9px] font-mono-hud font-bold transition-colors ${
+                      active
+                        ? 'bg-amber-600/90 border-amber-200 text-white cursor-pointer'
+                        : unlocked
+                          ? 'bg-stone-900/85 hover:bg-stone-800 border-stone-600 text-stone-200 cursor-pointer'
+                          : 'bg-stone-950/60 border-stone-800 text-stone-600 opacity-45 cursor-not-allowed'
+                    }`}
+                    title={unlocked ? `${wInfo.label} (${idx + 1})` : `${wInfo.label} — Encontre no mapa`}
+                  >
+                    {idx + 1}·{wInfo.shortName}
+                  </button>
+                );
+              })}
+            </div>
 
             {/* Vitals row directly above hotbar */}
             <div className="w-full flex items-center justify-between gap-3 px-0.5">
@@ -739,34 +965,30 @@ export default function App() {
 
             {/* Voxel Survival Hotbar (tappable quick actions for mobile + desktop) */}
             <div className="pointer-events-auto flex items-center bg-stone-900/90 border-2 border-stone-600 p-0.5 gap-0.5 shadow-xl">
-              {/* Slot 1: Carabina M4 (Reload tap) */}
+              {/* Slot 1: Active Weapon (Reload tap) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.triggerReload();
-                }}
-                onClick={() => engineRef.current?.triggerReload()}
-                className="relative w-10 h-10 sm:w-11 sm:h-11 bg-stone-800 border-2 border-stone-200 flex flex-col items-center justify-center text-stone-100 cursor-pointer"
-                title="Carabina M4 · Toque para Recarregar (R)"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.triggerReload())}
+                className="touch-none relative w-9 h-10 sm:w-11 sm:h-11 bg-stone-800 border-2 border-stone-200 flex flex-col items-center justify-center text-stone-100 cursor-pointer"
+                title={`${WEAPON_STATS[hud.activeWeapon].label} · Recarregar (R)`}
               >
                 <RotateCw className={`w-4 h-4 ${hud.reloading ? 'text-amber-400 animate-spin' : 'text-stone-100'}`} />
-                <span className="text-[8px] font-mono-hud font-bold mt-0.5">M4·N{hud.weaponLevel}</span>
-                <div
-                  className="absolute bottom-0.5 left-1 right-1 h-0.5 bg-emerald-400"
-                  style={{ width: `${Math.max(8, (hud.ammoClip / Math.max(1, hud.maxClip)) * 80)}%` }}
-                />
+                <span className="text-[8px] font-mono-hud font-bold mt-0.5">
+                  {WEAPON_STATS[hud.activeWeapon].shortName}·N{hud.weaponLevel}
+                </span>
+                {!WEAPON_STATS[hud.activeWeapon].melee && (
+                  <div
+                    className="absolute bottom-0.5 left-1 right-1 h-0.5 bg-emerald-400"
+                    style={{ width: `${Math.max(8, (hud.ammoClip / Math.max(1, hud.maxClip)) * 80)}%` }}
+                  />
+                )}
               </button>
 
               {/* Slot 2: Empurrar (Melee Bash V) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.meleeBash();
-                }}
-                onClick={() => engineRef.current?.meleeBash()}
-                className={`relative w-10 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
+                type="button"
+                {...tapHandlers(() => engineRef.current?.meleeBash())}
+                className={`touch-none relative w-9 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
                   hud.bashReady
                     ? 'bg-stone-800/90 border-stone-600 text-stone-100 hover:bg-stone-700'
                     : 'bg-stone-950/90 border-stone-800 text-stone-500'
@@ -779,13 +1001,9 @@ export default function App() {
 
               {/* Slot 3: Granada (G) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.throwGrenade();
-                }}
-                onClick={() => engineRef.current?.throwGrenade()}
-                className="relative w-10 h-10 sm:w-11 sm:h-11 bg-stone-800/90 hover:bg-stone-700 border border-stone-600 flex flex-col items-center justify-center text-lime-300 cursor-pointer"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.throwGrenade())}
+                className="touch-none relative w-9 h-10 sm:w-11 sm:h-11 bg-stone-800/90 hover:bg-stone-700 border border-stone-600 flex flex-col items-center justify-center text-lime-300 cursor-pointer"
                 title="Granada (G)"
               >
                 <Sparkles className="w-4 h-4" />
@@ -797,13 +1015,9 @@ export default function App() {
 
               {/* Slot 4: Lanterna (F) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.toggleFlashlight();
-                }}
-                onClick={() => engineRef.current?.toggleFlashlight()}
-                className={`relative w-10 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
+                type="button"
+                {...tapHandlers(() => engineRef.current?.toggleFlashlight())}
+                className={`touch-none relative w-9 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
                   hud.flashlightOn
                     ? 'bg-amber-700/90 border-amber-300 text-amber-100'
                     : 'bg-stone-800/90 border-stone-600 text-stone-200 hover:bg-stone-700'
@@ -816,13 +1030,9 @@ export default function App() {
 
               {/* Slot 5: Mirar (Q) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.toggleAds();
-                }}
-                onClick={() => engineRef.current?.toggleAds()}
-                className={`relative w-10 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
+                type="button"
+                {...tapHandlers(() => engineRef.current?.toggleAds())}
+                className={`touch-none relative w-9 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
                   hud.ads
                     ? 'bg-indigo-700/90 border-indigo-300 text-white'
                     : 'bg-stone-800/90 border-stone-600 text-stone-200 hover:bg-stone-700'
@@ -835,13 +1045,9 @@ export default function App() {
 
               {/* Slot 6: Correr (Shift) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.toggleSprint();
-                }}
-                onClick={() => engineRef.current?.toggleSprint()}
-                className={`relative w-10 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
+                type="button"
+                {...tapHandlers(() => engineRef.current?.toggleSprint())}
+                className={`touch-none relative w-9 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
                   hud.sprinting
                     ? 'bg-sky-700/90 border-sky-300 text-white'
                     : 'bg-stone-800/90 border-stone-600 text-stone-200 hover:bg-stone-700'
@@ -850,6 +1056,24 @@ export default function App() {
               >
                 <Zap className="w-4 h-4" />
                 <span className="text-[8px] font-mono-hud font-bold mt-0.5">COR</span>
+              </button>
+
+              {/* Slot 7: Mochila (B) */}
+              <button
+                type="button"
+                {...tapHandlers(() => toggleBackpackModal())}
+                className={`touch-none relative w-9 h-10 sm:w-11 sm:h-11 border flex flex-col items-center justify-center cursor-pointer ${
+                  backpackOpen
+                    ? 'bg-amber-700 border-amber-300 text-white'
+                    : 'bg-stone-800/90 border-amber-600/70 text-amber-200 hover:bg-stone-700'
+                }`}
+                title="Abrir Mochila (B / I)"
+              >
+                <Backpack className="w-4 h-4" />
+                <span className="text-[8px] font-mono-hud font-bold mt-0.5">BAG</span>
+                <span className="absolute top-0.5 right-0.5 text-[8px] font-mono-hud font-bold text-amber-300 leading-none">
+                  {hud.backpackUsed}
+                </span>
               </button>
             </div>
           </div>
@@ -899,13 +1123,9 @@ export default function App() {
           <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 flex flex-col items-end gap-3 pointer-events-auto">
             {/* Jump Button */}
             <button
-              onTouchStart={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                engineRef.current?.jump();
-              }}
-              onClick={() => engineRef.current?.jump()}
-              className="w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
+              type="button"
+              {...tapHandlers(() => engineRef.current?.jump())}
+              className="touch-none w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
               title="Pular (Espaço)"
             >
               <span className="text-xs font-bold tracking-wide">PULAR</span>
@@ -914,49 +1134,44 @@ export default function App() {
             <div className="flex items-end gap-3">
               {/* Compact Ammo Readout (tap to reload) */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  engineRef.current?.triggerReload();
-                }}
-                onClick={() => engineRef.current?.triggerReload()}
-                className="text-right font-mono-hud drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] cursor-pointer pb-1"
-                title="Recarregar (R)"
+                type="button"
+                {...tapHandlers(() => engineRef.current?.triggerReload())}
+                className="touch-none text-right font-mono-hud drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] cursor-pointer pb-1"
+                title={WEAPON_STATS[hud.activeWeapon].melee ? 'Arma Corpo a Corpo' : 'Recarregar (R)'}
               >
-                <div className="flex items-baseline justify-end gap-1">
-                  <span className="text-xl sm:text-2xl font-bold text-white">{hud.ammoClip}</span>
-                  <span className="text-xs sm:text-sm text-stone-300">/ {hud.ammoReserve}</span>
-                </div>
+                {WEAPON_STATS[hud.activeWeapon].melee ? (
+                  <div className="text-xs sm:text-sm font-bold text-amber-300">PÉ DE CABRA</div>
+                ) : (
+                  <div className="flex items-baseline justify-end gap-1">
+                    <span className="text-xl sm:text-2xl font-bold text-white">{hud.ammoClip}</span>
+                    <span className="text-xs sm:text-sm text-stone-300">/ {hud.ammoReserve}</span>
+                  </div>
+                )}
                 {hud.reloading && <div className="text-[10px] font-bold text-amber-300">Recarregando...</div>}
               </button>
 
               {/* Shoot Button */}
               <button
-                onTouchStart={(e) => {
-                  e.preventDefault();
+                type="button"
+                onPointerDown={(e) => {
                   e.stopPropagation();
                   if (engineRef.current) {
                     engineRef.current.input.isShooting = true;
                     engineRef.current.shootWeapon();
                   }
                 }}
-                onTouchEnd={(e) => {
-                  e.preventDefault();
+                onPointerUp={(e) => {
+                  e.stopPropagation();
                   if (engineRef.current) engineRef.current.input.isShooting = false;
                 }}
-                onTouchCancel={() => {
+                onPointerCancel={() => {
                   if (engineRef.current) engineRef.current.input.isShooting = false;
                 }}
-                onMouseDown={() => {
-                  if (engineRef.current) {
-                    engineRef.current.input.isShooting = true;
-                    engineRef.current.shootWeapon();
-                  }
-                }}
-                onMouseUp={() => {
+                onPointerLeave={() => {
                   if (engineRef.current) engineRef.current.input.isShooting = false;
                 }}
-                className="w-20 h-20 rounded-full bg-white/20 hover:bg-red-700/70 active:bg-red-600/80 border-2 border-white/60 flex flex-col items-center justify-center text-white shadow-xl cursor-pointer active:scale-95 lg:opacity-80"
+                onContextMenu={(e) => e.preventDefault()}
+                className="touch-none w-20 h-20 rounded-full bg-white/20 hover:bg-red-700/70 active:bg-red-600/80 border-2 border-white/60 flex flex-col items-center justify-center text-white shadow-xl cursor-pointer active:scale-95 lg:opacity-80"
                 title="Atirar (Click)"
               >
                 <Flame className="w-7 h-7 text-amber-200" />
@@ -967,10 +1182,138 @@ export default function App() {
         </div>
       )}
 
+      {/* Mochila (Backpack) Modal — Visual Voxel Grid */}
+      {backpackOpen && screen === 'playing' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4 touch-manipulation">
+          <div className="touch-scroll-y bg-stone-900 border-2 border-amber-500 rounded-xl max-w-md w-full p-4 text-stone-100 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-stone-700 pb-2.5 mb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 rounded-lg bg-amber-900/50 border border-amber-500/60 text-amber-300">
+                  <Backpack className="w-4 h-4" />
+                </div>
+                <span className="font-display text-base font-bold text-amber-300">Mochila</span>
+                <span
+                  className={`px-2 py-0.5 rounded bg-stone-950 border border-stone-700 font-mono-hud text-xs font-bold ${
+                    hud.backpackUsed >= hud.backpackMax ? 'text-red-400' : 'text-amber-300'
+                  }`}
+                >
+                  {hud.backpackUsed}/{hud.backpackMax}
+                </span>
+              </div>
+              <button
+                onClick={() => toggleBackpackModal(false)}
+                className="bg-stone-800 hover:bg-stone-700 border border-stone-600 px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Fechar</span>
+              </button>
+            </div>
+
+            {/* Capacity bar */}
+            <div className="w-full h-1.5 bg-stone-950 rounded-full overflow-hidden border border-stone-700 mb-3">
+              <div
+                className={`h-full transition-all ${hud.backpackUsed >= hud.backpackMax ? 'bg-red-500' : 'bg-amber-400'}`}
+                style={{ width: `${Math.min(100, (hud.backpackUsed / Math.max(1, hud.backpackMax)) * 100)}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {(
+                [
+                  {
+                    type: 'medkit' as LootType,
+                    title: 'Kit Médico',
+                    stat: '+45 Vida',
+                    action: 'Usar',
+                    frame: 'border-red-600/70 bg-red-950/35',
+                  },
+                  {
+                    type: 'food' as LootType,
+                    title: 'Ração',
+                    stat: '+35% Fome',
+                    action: 'Comer',
+                    frame: 'border-orange-600/70 bg-orange-950/35',
+                  },
+                  {
+                    type: 'water' as LootType,
+                    title: 'Água',
+                    stat: '+40% Sede',
+                    action: 'Beber',
+                    frame: 'border-sky-600/70 bg-sky-950/35',
+                  },
+                  {
+                    type: 'ammo' as LootType,
+                    title: 'Munição',
+                    stat: '+45 Balas',
+                    action: 'Abrir',
+                    frame: 'border-amber-600/70 bg-amber-950/35',
+                  },
+                  {
+                    type: 'grenade' as LootType,
+                    title: 'Granada',
+                    stat: 'Explosivo',
+                    action: 'Lançar',
+                    frame: 'border-lime-600/70 bg-lime-950/35',
+                  },
+                  {
+                    type: 'scrap' as LootType,
+                    title: 'Sucata',
+                    stat: 'Bancada',
+                    action: hud.nearWorkbench ? 'Usar' : 'Bancada',
+                    frame: 'border-stone-500/70 bg-stone-950/60',
+                  },
+                ]
+              ).map((entry) => {
+                const count = hud.backpack[entry.type] ?? 0;
+                return (
+                  <div
+                    key={entry.type}
+                    className={`rounded-lg border-2 p-2.5 flex flex-col items-center justify-between gap-2 relative transition-opacity ${
+                      count > 0 ? `${entry.frame}` : 'bg-stone-950/75 border-stone-800 opacity-50'
+                    }`}
+                  >
+                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 border border-stone-600 font-mono-hud text-[11px] font-bold text-amber-300 leading-none">
+                      x{count}
+                    </span>
+
+                    <div className="pt-1">
+                      <VoxelItemIcon type={entry.type} />
+                    </div>
+
+                    <div className="text-center leading-tight">
+                      <div className="text-xs font-bold text-stone-100">{entry.title}</div>
+                      <div className="text-[10px] font-mono-hud text-stone-400 mt-0.5">{entry.stat}</div>
+                    </div>
+
+                    <div className="w-full flex items-center gap-1">
+                      <button
+                        disabled={count <= 0}
+                        onClick={() => engineRef.current?.useBackpackItem(entry.type)}
+                        className="flex-1 py-1 rounded bg-emerald-700 hover:bg-emerald-600 disabled:bg-stone-800 disabled:text-stone-500 border border-emerald-400/70 disabled:border-stone-700 text-[11px] font-bold text-white cursor-pointer"
+                      >
+                        {entry.action}
+                      </button>
+                      <button
+                        disabled={count <= 0}
+                        onClick={() => engineRef.current?.dropBackpackItem(entry.type)}
+                        className="px-1.5 py-1 rounded bg-stone-800 hover:bg-red-800 disabled:bg-stone-900 disabled:text-stone-600 border border-stone-600 disabled:border-stone-800 text-[10px] font-semibold text-stone-200 cursor-pointer"
+                        title="Soltar 1 unidade no chão"
+                      >
+                        Soltar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Workbench Modal */}
       {workbenchOpen && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
-          <div className="bg-stone-900 border-2 border-amber-500 rounded-xl max-w-md w-full p-5 text-stone-100 shadow-2xl">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4 touch-manipulation">
+          <div className="touch-scroll-y bg-stone-900 border-2 border-amber-500 rounded-xl max-w-md w-full p-5 text-stone-100 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-stone-700 pb-3 mb-4">
               <div>
                 <h2 className="font-display text-lg font-bold text-amber-300">Bancada de Sobrevivência</h2>
@@ -1023,8 +1366,8 @@ export default function App() {
                 className="w-full bg-stone-800 hover:bg-stone-700 border border-stone-600 rounded-lg p-3 flex items-center justify-between text-left cursor-pointer"
               >
                 <div>
-                  <div className="font-semibold text-sky-300">Melhorar Carabina M4 (Nível {hud.weaponLevel})</div>
-                  <div className="text-xs text-stone-400">+22% Dano e +5 Capacidade do Pente</div>
+                  <div className="font-semibold text-sky-300">Melhorar Armamento (Nível {hud.weaponLevel})</div>
+                  <div className="text-xs text-stone-400">+22% Dano em todas as armas e maior pente</div>
                 </div>
                 <span className="font-mono-hud text-xs font-bold text-amber-300">{upgradeCost} Sucata</span>
               </button>
@@ -1046,8 +1389,8 @@ export default function App() {
 
       {/* Start Menu */}
       {screen === 'start' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-stone-950/75 p-4">
-          <div className="bg-stone-900/95 border border-stone-700 rounded-xl max-w-lg w-full p-5 sm:p-8 shadow-2xl">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-stone-950/75 p-4 touch-manipulation">
+          <div className="touch-scroll-y bg-stone-900/95 border border-stone-700 rounded-xl max-w-lg w-full p-5 sm:p-8 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2 mb-2">
               <div className="text-xs font-mono-hud text-amber-400 tracking-wider uppercase">
                 Zona de Quarentena · Mundo Aberto 3D
@@ -1065,14 +1408,15 @@ export default function App() {
               BlockCraft: Dead City
             </h1>
             <p className="text-stone-300 text-sm leading-relaxed mb-4">
-              Explore uma cidade devastada com torres biohazard, viaduto, igreja gótica em ruínas, casas invadidas por vegetação e carros enferrujados. Sobreviva ao vento cortante, à escuridão e às hordas letais.
+              Explore uma cidade devastada conectada por túnel de metrô subterrâneo, passarelas aéreas entre torres, floresta perimetral, bloqueios militares e zona de quarentena. Encontre novas armas, chaves de acesso, cofres blindados e fogueiras de abrigo.
             </p>
 
             <div className="bg-stone-950/80 border border-stone-800 rounded-lg p-3.5 mb-5 text-xs text-stone-300 space-y-1.5">
               <div className="font-semibold text-amber-300">Guia de Sobrevivência</div>
-              <div>· Tiros atraem infectados próximos — mire na cabeça para abates críticos.</div>
-              <div>· No celular: use o analógico esquerdo, deslize a tela para mirar e toque em Tela Cheia para melhor visão.</div>
-              <div>· No PC: WASD mover, Click atirar, R recarregar, V empurrar, G granada, F lanterna, Q mirar, Scroll zoom.</div>
+              <div>· Aperte [E] (ou toque no botão) para pegar itens, chaves, armas, abrir portas, geladeiras, cofres e descansar em fogueiras.</div>
+              <div>· Use [1-4] (ou os slots na tela) para alternar entre M4, Escopeta 12G, Rifle e Pé de Cabra (arromba portas!).</div>
+              <div>· Cuidado com barris vermelhos explosivos e alarmes de carros/lojas que atraem zumbis próximos.</div>
+              <div>· PC: WASD mover, Click atirar, E interagir, R recarregar, 1-4 armas, B/I mochila, V empurrar, G granada, F lanterna, Q mirar.</div>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">

@@ -7,22 +7,180 @@ export interface AABB {
   maxY: number;
   minZ: number;
   maxZ: number;
+  disabled?: boolean;
 }
 
 export type LootType = 'food' | 'water' | 'medkit' | 'ammo' | 'scrap' | 'grenade';
 
+export type WeaponId = 'm4' | 'shotgun' | 'rifle' | 'crowbar';
+
+export type KeyId = 'police' | 'hospital' | 'quarantine';
+
+export const KEY_LABELS: Record<KeyId, string> = {
+  police: 'Chave Delegacia',
+  hospital: 'Chave Farmácia',
+  quarantine: 'Cartão Quarentena',
+};
+
+export interface WeaponDefinition {
+  id: WeaponId;
+  shortName: string;
+  label: string;
+  damageHead: number;
+  damageBody: number;
+  cooldown: number;
+  clipSize: number;
+  pellets: number;
+  spread: number;
+  range: number;
+  adsFov: number;
+  melee: boolean;
+}
+
+export const WEAPON_STATS: Record<WeaponId, WeaponDefinition> = {
+  m4: {
+    id: 'm4',
+    shortName: 'M4',
+    label: 'Carabina M4A1',
+    damageHead: 88,
+    damageBody: 36,
+    cooldown: 0.135,
+    clipSize: 30,
+    pellets: 1,
+    spread: 0.008,
+    range: 160,
+    adsFov: 48,
+    melee: false,
+  },
+  shotgun: {
+    id: 'shotgun',
+    shortName: '12G',
+    label: 'Escopeta Tática 12G',
+    damageHead: 34,
+    damageBody: 22,
+    cooldown: 0.72,
+    clipSize: 8,
+    pellets: 6,
+    spread: 0.068,
+    range: 42,
+    adsFov: 56,
+    melee: false,
+  },
+  rifle: {
+    id: 'rifle',
+    shortName: 'RFL',
+    label: 'Rifle de Caça',
+    damageHead: 185,
+    damageBody: 92,
+    cooldown: 0.85,
+    clipSize: 6,
+    pellets: 1,
+    spread: 0.001,
+    range: 220,
+    adsFov: 32,
+    melee: false,
+  },
+  crowbar: {
+    id: 'crowbar',
+    shortName: 'PÉ',
+    label: 'Pé de Cabra',
+    damageHead: 85,
+    damageBody: 58,
+    cooldown: 0.46,
+    clipSize: 0,
+    pellets: 1,
+    spread: 0,
+    range: 3.3,
+    adsFov: 62,
+    melee: true,
+  },
+};
+
+export type InteractableKind =
+  | 'door'
+  | 'drawer'
+  | 'trunk'
+  | 'fridge'
+  | 'safe'
+  | 'campfire'
+  | 'weapon_pickup'
+  | 'key_pickup';
+
+export interface WorldInteractable {
+  id: string;
+  kind: InteractableKind;
+  x: number;
+  y: number;
+  z: number;
+  pivot: THREE.Object3D;
+  isOpen: boolean;
+  isBroken: boolean;
+  looted: boolean;
+  animProgress: number;
+  openDir: { x: number; z: number };
+  openAngle: number;
+  closedAngle: number;
+  spawnOffsetY: number;
+  lootPool: LootType[];
+  lootChance: number;
+  doorCollider?: AABB;
+  label: string;
+  locked?: boolean;
+  requiredKey?: KeyId;
+  buildingIdx?: number;
+  weaponId?: WeaponId;
+  keyId?: KeyId;
+}
+
+export interface ExplosiveBarrel {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  exploded: boolean;
+  mesh: THREE.Group;
+  collider: AABB;
+}
+
+export interface UndergroundZone {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface AlarmZone {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  label: string;
+  triggered: boolean;
+}
+
+export interface MinimapMarker {
+  x: number;
+  z: number;
+  kind: 'metro' | 'campfire' | 'barrel' | 'vault' | 'weapon';
+  label?: string;
+}
+
 export interface LootDefinition {
   color: number;
   label: string;
+  shortName: string;
 }
 
 export const LOOT_DEFINITIONS: Record<LootType, LootDefinition> = {
-  food: { color: 0xc2652a, label: 'Ração Enlatada (+35 Fome, +10 Vida)' },
-  water: { color: 0x3b7ea1, label: 'Água Purificada (+40 Sede, +30 Energia)' },
-  medkit: { color: 0xb53737, label: 'Kit Médico (+45 Vida, Cura Sangramento)' },
-  ammo: { color: 0xa68b36, label: 'Caixa de Munição (+45 Balas)' },
-  scrap: { color: 0x717d8c, label: 'Sucata Tática (+2 Sucata)' },
-  grenade: { color: 0x5b7a32, label: 'Granada Improvisada (+1 Granada)' },
+  food: { color: 0xc2652a, label: 'Ração Enlatada (+35 Fome, +10 Vida)', shortName: 'Ração' },
+  water: { color: 0x3b7ea1, label: 'Água Purificada (+40 Sede, +30 Energia)', shortName: 'Água' },
+  medkit: { color: 0xb53737, label: 'Kit Médico (+45 Vida, Cura Sangramento)', shortName: 'Kit Médico' },
+  ammo: { color: 0xa68b36, label: 'Caixa de Munição (+45 Balas)', shortName: 'Munição' },
+  scrap: { color: 0x717d8c, label: 'Sucata Tática (+1 Sucata · Bancada)', shortName: 'Sucata' },
+  grenade: { color: 0x5b7a32, label: 'Granada Improvisada (+1 Granada)', shortName: 'Granada' },
 };
 
 export type ZombieClass = 'walker' | 'runner' | 'brute' | 'spitter';
@@ -31,6 +189,8 @@ export interface ZombieRig {
   root: THREE.Group;
   head: THREE.Mesh;
   torso: THREE.Mesh;
+  headHit: THREE.Mesh;
+  bodyHit: THREE.Mesh;
   leftArmPivot: THREE.Group;
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
@@ -92,6 +252,9 @@ export interface MinimapBuilding {
   d: number;
   kind: 'building' | 'ruin' | 'house' | 'special' | 'hospital' | 'police' | 'military';
   label?: string;
+  containerTotal?: number;
+  containerLooted?: number;
+  looted?: boolean;
 }
 
 export interface MinimapRoad {
@@ -132,11 +295,15 @@ export type MapItemType =
   | 'overpass'
   | 'ferris_wheel'
   | 'construction_site'
+  | 'skybridge'
+  | 'cabin_forest'
   | 'hospital'
   | 'police_station'
   | 'supermarket'
   | 'gas_station'
   | 'military_camp'
+  | 'military_checkpoint'
+  | 'quarantine_zone'
   | 'metro_entrance'
   | 'car_police'
   | 'car_red'
@@ -167,6 +334,8 @@ export type MapItemType =
   | 'dumpster'
   | 'hydrant'
   | 'fire_barrel'
+  | 'explosive_barrel'
+  | 'campfire'
   | 'loot_crate';
 
 export interface PlacedMapItem {
@@ -207,9 +376,11 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'house_1', category: 'buildings', label: 'Casa Térrea', w: 10, h: 7.2, d: 8, defaultSnap: 2, color: '#d97706' },
   { type: 'house_2', category: 'buildings', label: 'Sobrado 2 Pisos', w: 10, h: 11, d: 10, defaultSnap: 2, color: '#b45309' },
   { type: 'house_ruined', category: 'buildings', label: 'Casa Abandonada', w: 10, h: 7.2, d: 8, defaultSnap: 2, color: '#78716c' },
+  { type: 'cabin_forest', category: 'buildings', label: 'Cabana Floresta', w: 8, h: 5.5, d: 8, defaultSnap: 2, color: '#92400e' },
   { type: 'building_apt', category: 'buildings', label: 'Prédio 3 Andares', w: 14, h: 12.6, d: 12, defaultSnap: 2, color: '#c2410c' },
   { type: 'building_office', category: 'buildings', label: 'Torre Escritório', w: 14, h: 16.4, d: 12, defaultSnap: 2, color: '#64748b' },
   { type: 'skyscraper', category: 'buildings', label: 'Arranha-Céu Ruínas', w: 14, h: 20, d: 14, defaultSnap: 2, color: '#52525b' },
+  { type: 'skybridge', category: 'buildings', label: 'Passarela Aérea', w: 10, h: 3.0, d: 3.6, defaultSnap: 2, color: '#94a3b8' },
   { type: 'corner_shop', category: 'buildings', label: 'Loja de Esquina', w: 12, h: 4.8, d: 10, defaultSnap: 2, color: '#16a34a' },
   { type: 'church', category: 'buildings', label: 'Igreja Gótica', w: 12, h: 18, d: 18, defaultSnap: 2, color: '#a8a29e' },
   { type: 'watchtower', category: 'buildings', label: 'Torre de Vigia', w: 5.2, h: 11.6, d: 5.2, defaultSnap: 2, color: '#92400e' },
@@ -221,6 +392,8 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'supermarket', category: 'services', label: 'Supermercado', w: 16, h: 6.4, d: 12, defaultSnap: 2, color: '#10b981' },
   { type: 'gas_station', category: 'services', label: 'Posto de Gasolina', w: 14, h: 4.8, d: 12, defaultSnap: 2, color: '#f97316' },
   { type: 'military_camp', category: 'services', label: 'Base Militar', w: 14, h: 4.2, d: 12, defaultSnap: 2, color: '#4d7c0f' },
+  { type: 'military_checkpoint', category: 'services', label: 'Bloqueio Militar', w: 12, h: 4.5, d: 8, defaultSnap: 2, color: '#65a30d' },
+  { type: 'quarantine_zone', category: 'services', label: 'Zona Quarentena', w: 18, h: 5.0, d: 16, defaultSnap: 2, color: '#eab308' },
   { type: 'metro_entrance', category: 'services', label: 'Entrada de Metrô', w: 8, h: 4.0, d: 10, defaultSnap: 2, color: '#1d4ed8' },
 
   // Veículos & Destroços
@@ -257,6 +430,8 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'dumpster', category: 'nature', label: 'Caçamba Lixo', w: 2.6, h: 1.5, d: 1.6, defaultSnap: 1, color: '#14532d' },
   { type: 'hydrant', category: 'nature', label: 'Hidrante', w: 0.6, h: 0.8, d: 0.6, defaultSnap: 1, color: '#ef4444' },
   { type: 'fire_barrel', category: 'nature', label: 'Tambor de Fogo', w: 0.9, h: 1.5, d: 0.9, defaultSnap: 1, color: '#f97316' },
+  { type: 'explosive_barrel', category: 'nature', label: 'Barril Explosivo', w: 0.9, h: 1.3, d: 0.9, defaultSnap: 1, color: '#dc2626' },
+  { type: 'campfire', category: 'nature', label: 'Fogueira Abrigo', w: 1.4, h: 0.9, d: 1.4, defaultSnap: 1, color: '#fb923c' },
   { type: 'loot_crate', category: 'nature', label: 'Caixa Suprimentos', w: 1.0, h: 1.0, d: 1.0, defaultSnap: 1, color: '#facc15' },
 ];
 
@@ -286,6 +461,9 @@ export interface HudSnapshot {
   kills: number;
   grenades: number;
   weaponLevel: number;
+  activeWeapon: WeaponId;
+  unlockedWeapons: WeaponId[];
+  keys: KeyId[];
   ammoClip: number;
   maxClip: number;
   ammoReserve: number;
@@ -298,8 +476,26 @@ export interface HudSnapshot {
   isNight: boolean;
   zoneName: string;
   nearWorkbench: boolean;
+  interactPrompt: {
+    kind:
+      | 'loot'
+      | 'door'
+      | 'drawer'
+      | 'trunk'
+      | 'fridge'
+      | 'safe'
+      | 'campfire'
+      | 'weapon_pickup'
+      | 'key_pickup'
+      | 'workbench';
+    label: string;
+    sub?: string;
+  } | null;
   threatAlert: string | null;
   bashReady: boolean;
+  backpack: Record<LootType, number>;
+  backpackUsed: number;
+  backpackMax: number;
 }
 
 export interface BannerMessage {

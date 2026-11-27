@@ -191,7 +191,17 @@ export interface MaterialBank {
   newsstandSign: THREE.MeshStandardMaterial;
   oliveCanvas: THREE.MeshStandardMaterial;
   trafficCone: THREE.MeshStandardMaterial;
+  explosiveBarrel: THREE.MeshStandardMaterial;
+  steelSafe: THREE.MeshStandardMaterial;
+  quarantineFabric: THREE.MeshStandardMaterial;
+  graffitiDanger: THREE.MeshStandardMaterial;
+  graffitiShelter: THREE.MeshStandardMaterial;
+  graffitiArmory: THREE.MeshStandardMaterial;
+  graffitiMetro: THREE.MeshStandardMaterial;
+  windUniforms: { uTime: { value: number } };
 }
+
+export type ZombieHatType = 'none' | 'riot_helmet' | 'toxic_cysts' | 'police_cap' | 'hardhat' | 'med_mask';
 
 export interface ZombieAppearance {
   headMats: THREE.MeshStandardMaterial[];
@@ -199,14 +209,55 @@ export interface ZombieAppearance {
   shirtMat: THREE.MeshStandardMaterial;
   pantsMat: THREE.MeshStandardMaterial;
   eyeColor: number;
-  hatType: 'none' | 'riot_helmet' | 'toxic_cysts';
+  hatType: ZombieHatType;
+}
+
+export function applyWindSway(
+  mat: THREE.MeshStandardMaterial,
+  windUniforms: { uTime: { value: number } },
+  options: { strength: number; speed?: number; pinMode?: 'none' | 'bottom' | 'top' }
+): void {
+  const { strength, speed = 1.8, pinMode = 'none' } = options;
+  mat.customProgramCacheKey = () => `wind_sway_${strength.toFixed(3)}_${speed.toFixed(2)}_${pinMode}`;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniforms.uTime;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      '#include <common>\nuniform float uWindTime;'
+    );
+    const weightExpr =
+      pinMode === 'bottom'
+        ? 'float swayWeight = uvY * uvY;'
+        : pinMode === 'top'
+          ? 'float swayWeight = pow(1.0 - uvY, 1.25);'
+          : 'float swayWeight = 1.0;';
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      #ifdef USE_INSTANCING
+        vec4 wWindPos = modelMatrix * instanceMatrix * vec4(transformed, 1.0);
+      #else
+        vec4 wWindPos = modelMatrix * vec4(transformed, 1.0);
+      #endif
+      float uvY = 1.0;
+      #ifdef USE_UV
+        uvY = clamp(uv.y, 0.0, 1.0);
+      #endif
+      ${weightExpr}
+      float windWaveA = sin(uWindTime * ${speed.toFixed(2)} + wWindPos.x * 0.65 + wWindPos.z * 0.52);
+      float windWaveB = cos(uWindTime * ${(speed * 0.77).toFixed(2)} + wWindPos.z * 0.85 - wWindPos.x * 0.35);
+      transformed.x += windWaveA * ${strength.toFixed(3)} * swayWeight;
+      transformed.z += windWaveB * ${(strength * 0.72).toFixed(3)} * swayWeight;`
+    );
+  };
 }
 
 export function createMaterialBank(renderer: THREE.WebGLRenderer): {
   materials: MaterialBank;
-  zombieAppearances: Record<string, ZombieAppearance>;
+  zombieAppearances: Record<'walker' | 'runner' | 'brute' | 'spitter', ZombieAppearance[]>;
 } {
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const windUniforms = { uTime: { value: 0 } };
 
   // Crisp 32x32 voxel masonry with chiseled pixel bevels, deep mortar & optional moss overgrowth
   function makeVoxelMasonry(
@@ -666,7 +717,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
         ctx.fillRect(p, 0, 1, 32);
       }
     },
-    { repeatX: 4, repeatY: 4, maxAniso }
+    { maxAniso }
   );
 
   const tileFloorBump = createVoxelTexture(
@@ -680,7 +731,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
         ctx.fillRect(p, 0, 1, 32);
       }
     },
-    { repeatX: 4, repeatY: 4, maxAniso, isBump: true }
+    { maxAniso, isBump: true }
   );
 
   const kitchenTileTex = createVoxelTexture(
@@ -796,18 +847,49 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     32,
     32,
     (ctx) => {
-      ctx.fillStyle = '#243040';
+      ctx.fillStyle = '#1f2937';
       ctx.fillRect(0, 0, 32, 32);
-      ctx.fillStyle = '#3d617a';
+      ctx.fillStyle = '#335269';
       ctx.fillRect(2, 2, 28, 28);
-      ctx.fillStyle = '#88b9d6';
-      ctx.fillRect(4, 4, 8, 4);
+      ctx.fillStyle = '#476d87';
+      ctx.fillRect(3, 3, 26, 2);
+      ctx.fillStyle = '#8cc2de';
+      ctx.fillRect(4, 5, 5, 2);
+      ctx.fillRect(4, 7, 2, 3);
+      ctx.fillStyle = '#253c4d';
+      ctx.fillRect(3, 27, 26, 2);
     },
     { maxAniso }
   );
 
   // ==================== NATURE, CROSSED GRASS TUFTS & VINES ====================
-  const logPair = makeVoxelWood('#61482c', '#382716', 6, 450);
+  const logPair = {
+    map: createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        const rng = createRng(450);
+        fillVoxelNoise(ctx, 32, 32, '#5c4329', 14, 450);
+        for (let c = 0; c < 32; c += 4) {
+          ctx.fillStyle = c % 8 === 0 ? '#3a2817' : '#4a341f';
+          ctx.fillRect(c, 0, 1, 32);
+          ctx.fillStyle = '#705234';
+          ctx.fillRect(c + 1, Math.floor(rng() * 12), 1, 14 + Math.floor(rng() * 10));
+        }
+      },
+      { maxAniso }
+    ),
+    bump: createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 165, 28, 451);
+        ctx.fillStyle = 'rgb(45,45,45)';
+        for (let c = 0; c < 32; c += 4) ctx.fillRect(c, 0, 1, 32);
+      },
+      { maxAniso, isBump: true }
+    ),
+  };
 
   const leavesTex = createVoxelTexture(
     32,
@@ -1155,15 +1237,16 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     16,
     32,
     (ctx) => {
-      ctx.fillStyle = '#1e293b';
+      ctx.fillStyle = '#18202c';
       ctx.fillRect(0, 0, 16, 32);
-      ctx.strokeStyle = '#334155';
+      ctx.strokeStyle = '#293548';
       ctx.strokeRect(1, 1, 14, 30);
-      ctx.fillStyle = '#ef4444';
+      // Unpowered dead traffic light lenses (no electricity)
+      ctx.fillStyle = '#3f1d1d';
       ctx.fillRect(4, 3, 8, 7);
-      ctx.fillStyle = '#facc15';
+      ctx.fillStyle = '#423616';
       ctx.fillRect(4, 12, 8, 7);
-      ctx.fillStyle = '#22c55e';
+      ctx.fillStyle = '#163322';
       ctx.fillRect(4, 21, 8, 7);
     },
     { maxAniso }
@@ -1323,250 +1406,377 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     { maxAniso }
   );
 
+  const explosiveBarrelTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#b91c1c', '#991b1b', '#dc2626'], 570);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(0, 11, 32, 8);
+      ctx.fillStyle = '#1f2937';
+      for (let x = 2; x < 30; x += 6) {
+        ctx.fillRect(x, 12, 3, 6);
+      }
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(0, 0, 32, 2);
+      ctx.fillRect(0, 30, 32, 2);
+    },
+    { maxAniso }
+  );
+
+  const steelSafeTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#334155', '#3f4d61', '#273242'], 572);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(2, 2, 28, 28);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(19, 13, 6, 6);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(21, 15, 2, 2);
+    },
+    { maxAniso }
+  );
+
+  const quarantineFabricTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#ca8a04', '#b47805', '#d49a1a'], 575);
+      ctx.fillStyle = '#18181b';
+      for (let x = 0; x < 32; x += 8) {
+        ctx.fillRect(x, 26, 4, 4);
+      }
+    },
+    { maxAniso }
+  );
+
+  const makeGraffitiTex = (bgText: string, subText: string, accent: string): THREE.CanvasTexture =>
+    createVoxelTexture(
+      128,
+      64,
+      (ctx) => {
+        ctx.clearRect(0, 0, 128, 64);
+        ctx.fillStyle = 'rgba(15, 18, 22, 0.58)';
+        ctx.fillRect(6, 10, 116, 44);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(8, 12, 112, 40);
+        ctx.fillStyle = accent;
+        ctx.font = 'bold 16px monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(bgText, 64, 31);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 10px monospace';
+        ctx.fillText(subText, 64, 46);
+      },
+      { maxAniso }
+    );
+
+  const graffitiDangerTex = makeGraffitiTex('PERIGO!', 'INFECTADOS ADIANTE', '#ef4444');
+  const graffitiShelterTex = makeGraffitiTex('ABRIGO', 'FOGUEIRA & AGUA', '#f59e0b');
+  const graffitiArmoryTex = makeGraffitiTex('ARSENAL', 'CHAVE REQUERIDA', '#38bdf8');
+  const graffitiMetroTex = makeGraffitiTex('METRO ->', 'ESCURO · LANTERNA', '#a3e635');
+
   // Vertex colors enabled on batched world geometry for instant zero-cost contact AO!
   const materials: MaterialBank = {
     grassGround: new THREE.MeshStandardMaterial({
       map: grassTopTex,
       bumpMap: grassBumpTex,
       bumpScale: 0.055,
-      roughness: 0.94,
+      roughness: 0.97,
+      metalness: 0,
+      envMapIntensity: 0.05,
     }),
     grassBlock: [
-      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
-      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
-      new THREE.MeshStandardMaterial({ map: grassTopBlockTex, roughness: 0.92 }),
-      new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.055, roughness: 0.95 }),
-      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
-      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.95, envMapIntensity: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.95, envMapIntensity: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: grassTopBlockTex, roughness: 0.96, envMapIntensity: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.055, roughness: 0.97, envMapIntensity: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.95, envMapIntensity: 0.05 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.95, envMapIntensity: 0.05 }),
     ],
-    dirt: new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.06, roughness: 0.95, vertexColors: true }),
-    stone: new THREE.MeshStandardMaterial({ map: stoneTex, bumpMap: stoneBump, bumpScale: 0.065, roughness: 0.88, vertexColors: true }),
+    dirt: new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.06, roughness: 0.97, envMapIntensity: 0.05, vertexColors: true }),
+    stone: new THREE.MeshStandardMaterial({ map: stoneTex, bumpMap: stoneBump, bumpScale: 0.065, roughness: 0.94, envMapIntensity: 0.06, vertexColors: true }),
     mossyStoneBrick: new THREE.MeshStandardMaterial({
       map: mossyStonePair.map,
       bumpMap: mossyStonePair.bump,
       bumpScale: 0.085,
-      roughness: 0.86,
+      roughness: 0.93,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     asphalt: new THREE.MeshStandardMaterial({
       map: asphaltTex,
       bumpMap: asphaltBumpTex,
       bumpScale: 0.065,
-      roughness: 0.72,
-      metalness: 0.06,
+      roughness: 0.96,
+      metalness: 0,
+      envMapIntensity: 0.04,
       vertexColors: true,
     }),
     roadStripe: new THREE.MeshStandardMaterial({
       map: roadStripeTex,
       bumpMap: asphaltBumpTex,
       bumpScale: 0.04,
-      roughness: 0.74,
+      roughness: 0.95,
+      metalness: 0,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       vertexColors: true,
     }),
     crosswalk: new THREE.MeshStandardMaterial({
       map: crosswalkTex,
       bumpMap: asphaltBumpTex,
       bumpScale: 0.04,
-      roughness: 0.74,
+      roughness: 0.95,
+      metalness: 0,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
       vertexColors: true,
     }),
     sidewalk: new THREE.MeshStandardMaterial({
       map: sidewalkTex,
       bumpMap: sidewalkBumpTex,
       bumpScale: 0.06,
-      roughness: 0.86,
+      roughness: 0.95,
+      metalness: 0,
+      envMapIntensity: 0.05,
       vertexColors: true,
     }),
     curb: new THREE.MeshStandardMaterial({
       map: curbTex,
       bumpMap: stoneBump,
       bumpScale: 0.055,
-      roughness: 0.84,
+      roughness: 0.94,
+      metalness: 0,
+      envMapIntensity: 0.05,
       vertexColors: true,
     }),
     tileFloor: new THREE.MeshStandardMaterial({
       map: tileFloorTex,
       bumpMap: tileFloorBump,
       bumpScale: 0.03,
-      roughness: 0.42,
-      metalness: 0.08,
+      roughness: 0.72,
+      metalness: 0.02,
+      envMapIntensity: 0.12,
       vertexColors: true,
     }),
     parquetFloor: new THREE.MeshStandardMaterial({
       map: parquetPair.map,
       bumpMap: parquetPair.bump,
       bumpScale: 0.045,
-      roughness: 0.62,
+      roughness: 0.86,
+      envMapIntensity: 0.08,
       vertexColors: true,
     }),
     kitchenTile: new THREE.MeshStandardMaterial({
       map: kitchenTileTex,
       bumpMap: tileFloorBump,
       bumpScale: 0.03,
-      roughness: 0.36,
-      metalness: 0.08,
+      roughness: 0.68,
+      metalness: 0.02,
+      envMapIntensity: 0.12,
       vertexColors: true,
     }),
     brick: new THREE.MeshStandardMaterial({
       map: brickPair.map,
       bumpMap: brickPair.bump,
       bumpScale: 0.08,
-      roughness: 0.84,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     darkBrick: new THREE.MeshStandardMaterial({
       map: darkBrickPair.map,
       bumpMap: darkBrickPair.bump,
       bumpScale: 0.08,
-      roughness: 0.86,
+      roughness: 0.93,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     terracottaBrick: new THREE.MeshStandardMaterial({
       map: terracottaPair.map,
       bumpMap: terracottaPair.bump,
       bumpScale: 0.08,
-      roughness: 0.82,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     stuccoBeige: new THREE.MeshStandardMaterial({
       map: stuccoBeigePair.map,
       bumpMap: stuccoBeigePair.bump,
       bumpScale: 0.04,
-      roughness: 0.86,
+      roughness: 0.93,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     stuccoSage: new THREE.MeshStandardMaterial({
       map: stuccoSagePair.map,
       bumpMap: stuccoSagePair.bump,
       bumpScale: 0.04,
-      roughness: 0.86,
+      roughness: 0.93,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     stuccoBlue: new THREE.MeshStandardMaterial({
       map: stuccoBluePair.map,
       bumpMap: stuccoBluePair.bump,
       bumpScale: 0.04,
-      roughness: 0.84,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     officePanel: new THREE.MeshStandardMaterial({
       map: officePanelPair.map,
       bumpMap: officePanelPair.bump,
       bumpScale: 0.045,
-      roughness: 0.44,
-      metalness: 0.42,
+      roughness: 0.72,
+      metalness: 0.16,
+      envMapIntensity: 0.16,
       vertexColors: true,
     }),
-    awningRed: new THREE.MeshStandardMaterial({ map: awningRedTex, roughness: 0.82, vertexColors: true }),
-    wood: new THREE.MeshStandardMaterial({ map: woodPair.map, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.78, vertexColors: true }),
+    awningRed: new THREE.MeshStandardMaterial({ map: awningRedTex, roughness: 0.9, envMapIntensity: 0.06, vertexColors: true }),
+    wood: new THREE.MeshStandardMaterial({ map: woodPair.map, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.88, envMapIntensity: 0.06, vertexColors: true }),
     darkWood: new THREE.MeshStandardMaterial({
       map: darkWoodPair.map,
       bumpMap: darkWoodPair.bump,
       bumpScale: 0.055,
-      roughness: 0.76,
+      roughness: 0.88,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     boardedWood: new THREE.MeshStandardMaterial({
       map: boardedWoodTex,
       bumpMap: woodPair.bump,
       bumpScale: 0.06,
-      roughness: 0.85,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     whiteConcrete: new THREE.MeshStandardMaterial({
       map: whiteConcretePair.map,
       bumpMap: whiteConcretePair.bump,
       bumpScale: 0.045,
-      roughness: 0.84,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     beigeConcrete: new THREE.MeshStandardMaterial({
       map: beigeConcretePair.map,
       bumpMap: beigeConcretePair.bump,
       bumpScale: 0.045,
-      roughness: 0.86,
+      roughness: 0.92,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     grimeConcrete: new THREE.MeshStandardMaterial({
       map: grimeConcretePair.map,
       bumpMap: grimeConcretePair.bump,
       bumpScale: 0.055,
-      roughness: 0.88,
+      roughness: 0.94,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     blueWall: new THREE.MeshStandardMaterial({
       map: blueWallPair.map,
       bumpMap: blueWallPair.bump,
       bumpScale: 0.035,
-      roughness: 0.78,
+      roughness: 0.88,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     barrierStripe: new THREE.MeshStandardMaterial({
       map: barrierStripeTex,
       bumpMap: grimeConcretePair.bump,
       bumpScale: 0.04,
-      roughness: 0.76,
+      roughness: 0.88,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     cobble: new THREE.MeshStandardMaterial({
       map: cobblePair.map,
       bumpMap: cobblePair.bump,
       bumpScale: 0.08,
-      roughness: 0.86,
+      roughness: 0.94,
+      envMapIntensity: 0.05,
       vertexColors: true,
     }),
-    roof: new THREE.MeshStandardMaterial({ map: roofPair.map, bumpMap: roofPair.bump, bumpScale: 0.07, roughness: 0.74, vertexColors: true }),
+    roof: new THREE.MeshStandardMaterial({ map: roofPair.map, bumpMap: roofPair.bump, bumpScale: 0.07, roughness: 0.88, envMapIntensity: 0.06, vertexColors: true }),
     slateRoof: new THREE.MeshStandardMaterial({
       map: slateRoofPair.map,
       bumpMap: slateRoofPair.bump,
       bumpScale: 0.07,
-      roughness: 0.68,
+      roughness: 0.86,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
     window: new THREE.MeshStandardMaterial({
       map: windowTex,
       bumpMap: windowBump,
       bumpScale: 0.055,
-      roughness: 0.18,
-      metalness: 0.35,
+      roughness: 0.42,
+      metalness: 0.22,
+      envMapIntensity: 0.18,
       vertexColors: true,
     }),
     brokenWindow: new THREE.MeshStandardMaterial({
       map: brokenWindowTex,
       bumpMap: windowBump,
       bumpScale: 0.06,
-      roughness: 0.36,
-      metalness: 0.2,
+      roughness: 0.56,
+      metalness: 0.12,
+      envMapIntensity: 0.14,
       vertexColors: true,
     }),
     modernGlass: new THREE.MeshStandardMaterial({
       map: modernGlassTex,
       bumpMap: windowBump,
       bumpScale: 0.035,
-      roughness: 0.14,
-      metalness: 0.55,
+      roughness: 0.36,
+      metalness: 0.28,
+      envMapIntensity: 0.22,
       vertexColors: true,
     }),
-    groceryShelf: new THREE.MeshStandardMaterial({ map: groceryShelfTex, roughness: 0.6, vertexColors: true }),
-    log: new THREE.MeshStandardMaterial({ map: logPair.map, bumpMap: logPair.bump, bumpScale: 0.07, roughness: 0.92, vertexColors: true }),
-    leaves: new THREE.MeshStandardMaterial({ map: leavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.88, vertexColors: true }),
-    pineLeaves: new THREE.MeshStandardMaterial({ map: pineLeavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.88, vertexColors: true }),
-    flowerGrass: new THREE.MeshStandardMaterial({ map: flowerGrassTex, bumpMap: leavesBump, bumpScale: 0.05, roughness: 0.88, vertexColors: true }),
-    moss: new THREE.MeshStandardMaterial({ map: mossTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.94, vertexColors: true }),
-    vine: new THREE.MeshStandardMaterial({ map: vineTex, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.85, vertexColors: true }),
+    groceryShelf: new THREE.MeshStandardMaterial({ map: groceryShelfTex, roughness: 0.78, envMapIntensity: 0.08, vertexColors: true }),
+    log: new THREE.MeshStandardMaterial({ map: logPair.map, bumpMap: logPair.bump, bumpScale: 0.07, roughness: 0.95, envMapIntensity: 0.05, vertexColors: true }),
+    leaves: new THREE.MeshStandardMaterial({ map: leavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    pineLeaves: new THREE.MeshStandardMaterial({ map: pineLeavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    flowerGrass: new THREE.MeshStandardMaterial({ map: flowerGrassTex, bumpMap: leavesBump, bumpScale: 0.05, roughness: 0.94, envMapIntensity: 0.05, vertexColors: true }),
+    moss: new THREE.MeshStandardMaterial({ map: mossTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.96, envMapIntensity: 0.04, vertexColors: true }),
+    vine: new THREE.MeshStandardMaterial({
+      map: vineTex,
+      transparent: true,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+      envMapIntensity: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
     weedTuft: new THREE.MeshStandardMaterial({
       map: weedTuftTex,
       alphaTest: 0.35,
       side: THREE.DoubleSide,
-      roughness: 0.9,
+      roughness: 0.94,
+      envMapIntensity: 0.04,
     }),
     chainFence: new THREE.MeshStandardMaterial({
       map: chainFenceTex,
       transparent: true,
       alphaTest: 0.35,
       side: THREE.DoubleSide,
-      metalness: 0.72,
-      roughness: 0.38,
+      metalness: 0.45,
+      roughness: 0.62,
+      envMapIntensity: 0.16,
       vertexColors: true,
     }),
     biohazardBanner: new THREE.MeshStandardMaterial({
@@ -1574,65 +1784,96 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
       transparent: true,
       alphaTest: 0.4,
       side: THREE.DoubleSide,
-      roughness: 0.88,
+      roughness: 0.92,
+      envMapIntensity: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       vertexColors: true,
     }),
-    highwaySign: new THREE.MeshStandardMaterial({ map: highwaySignTex, side: THREE.DoubleSide, roughness: 0.35, metalness: 0.2, vertexColors: true }),
-    stopSign: new THREE.MeshStandardMaterial({ map: stopSignTex, side: THREE.DoubleSide, roughness: 0.32, metalness: 0.25, vertexColors: true }),
-    warningSign: new THREE.MeshStandardMaterial({ map: warningSignTex, side: THREE.DoubleSide, roughness: 0.32, metalness: 0.25, vertexColors: true }),
-    policeSign: new THREE.MeshStandardMaterial({ map: policeSignTex, emissive: 0x1e3a8a, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
-    marketSign: new THREE.MeshStandardMaterial({ map: marketSignTex, emissive: 0x065f46, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
-    trafficLight: new THREE.MeshStandardMaterial({ map: trafficLightTex, emissive: 0x334155, emissiveIntensity: 0.45, roughness: 0.4, vertexColors: true }),
-    manhole: new THREE.MeshStandardMaterial({ map: manholeTex, bumpMap: stoneBump, bumpScale: 0.05, metalness: 0.55, roughness: 0.55, vertexColors: true }),
-    trashBin: new THREE.MeshStandardMaterial({ map: trashBinTex, metalness: 0.35, roughness: 0.55, vertexColors: true }),
-    dumpsterGreen: new THREE.MeshStandardMaterial({ map: dumpsterGreenTex, metalness: 0.45, roughness: 0.58, vertexColors: true }),
-    rust: new THREE.MeshStandardMaterial({ map: rustPair.map, bumpMap: rustPair.bump, bumpScale: 0.07, metalness: 0.5, roughness: 0.78, vertexColors: true }),
+    highwaySign: new THREE.MeshStandardMaterial({
+      map: highwaySignTex,
+      side: THREE.DoubleSide,
+      roughness: 0.68,
+      metalness: 0.12,
+      envMapIntensity: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
+    stopSign: new THREE.MeshStandardMaterial({ map: stopSignTex, side: THREE.DoubleSide, roughness: 0.68, metalness: 0.12, envMapIntensity: 0.12, vertexColors: true }),
+    warningSign: new THREE.MeshStandardMaterial({ map: warningSignTex, side: THREE.DoubleSide, roughness: 0.68, metalness: 0.12, envMapIntensity: 0.12, vertexColors: true }),
+    policeSign: new THREE.MeshStandardMaterial({ map: policeSignTex, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    marketSign: new THREE.MeshStandardMaterial({ map: marketSignTex, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    trafficLight: new THREE.MeshStandardMaterial({ map: trafficLightTex, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.65, envMapIntensity: 0.08, vertexColors: true }),
+    manhole: new THREE.MeshStandardMaterial({
+      map: manholeTex,
+      bumpMap: stoneBump,
+      bumpScale: 0.05,
+      metalness: 0.35,
+      roughness: 0.76,
+      envMapIntensity: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      vertexColors: true,
+    }),
+    trashBin: new THREE.MeshStandardMaterial({ map: trashBinTex, metalness: 0.22, roughness: 0.74, envMapIntensity: 0.12, vertexColors: true }),
+    dumpsterGreen: new THREE.MeshStandardMaterial({ map: dumpsterGreenTex, metalness: 0.28, roughness: 0.74, envMapIntensity: 0.12, vertexColors: true }),
+    rust: new THREE.MeshStandardMaterial({ map: rustPair.map, bumpMap: rustPair.bump, bumpScale: 0.07, metalness: 0.32, roughness: 0.86, envMapIntensity: 0.12, vertexColors: true }),
     schoolBusRust: new THREE.MeshStandardMaterial({
       map: schoolBusPair.map,
       bumpMap: schoolBusPair.bump,
       bumpScale: 0.055,
-      metalness: 0.4,
-      roughness: 0.5,
+      metalness: 0.24,
+      roughness: 0.72,
+      envMapIntensity: 0.14,
       vertexColors: true,
     }),
     rustedRedCar: new THREE.MeshStandardMaterial({
       map: redCarPair.map,
       bumpMap: redCarPair.bump,
       bumpScale: 0.055,
-      metalness: 0.46,
-      roughness: 0.4,
+      metalness: 0.25,
+      roughness: 0.66,
+      envMapIntensity: 0.16,
       vertexColors: true,
     }),
     policeCar: new THREE.MeshStandardMaterial({
       map: policeCarPair.map,
       bumpMap: policeCarPair.bump,
       bumpScale: 0.045,
-      metalness: 0.52,
-      roughness: 0.34,
+      metalness: 0.28,
+      roughness: 0.62,
+      envMapIntensity: 0.16,
       vertexColors: true,
     }),
     silverCar: new THREE.MeshStandardMaterial({
       map: silverCarPair.map,
       bumpMap: silverCarPair.bump,
       bumpScale: 0.045,
-      metalness: 0.65,
-      roughness: 0.32,
+      metalness: 0.34,
+      roughness: 0.60,
+      envMapIntensity: 0.18,
       vertexColors: true,
     }),
     whiteVan: new THREE.MeshStandardMaterial({
       map: whiteVanPair.map,
       bumpMap: whiteVanPair.bump,
       bumpScale: 0.045,
-      metalness: 0.35,
-      roughness: 0.42,
+      metalness: 0.18,
+      roughness: 0.68,
+      envMapIntensity: 0.14,
       vertexColors: true,
     }),
     corrugatedMetal: new THREE.MeshStandardMaterial({
       map: corrugatedTex,
       bumpMap: corrugatedBump,
       bumpScale: 0.07,
-      metalness: 0.68,
-      roughness: 0.48,
+      metalness: 0.42,
+      roughness: 0.68,
+      envMapIntensity: 0.16,
       vertexColors: true,
     }),
     ruin: new THREE.MeshStandardMaterial({
@@ -1640,41 +1881,100 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
       bumpMap: mossyStonePair.bump,
       bumpScale: 0.08,
       color: 0xb8b3aa,
-      roughness: 0.9,
+      roughness: 0.94,
+      envMapIntensity: 0.06,
       vertexColors: true,
     }),
-    crate: new THREE.MeshStandardMaterial({ map: crateTex, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.8, vertexColors: true }),
-    bookshelf: new THREE.MeshStandardMaterial({ map: bookshelfTex, roughness: 0.76, vertexColors: true }),
-    metal: new THREE.MeshStandardMaterial({ color: 0x454c57, metalness: 0.75, roughness: 0.38, vertexColors: true }),
-    redMetal: new THREE.MeshStandardMaterial({ color: 0xb5342c, metalness: 0.52, roughness: 0.4, vertexColors: true }),
-    blueMetal: new THREE.MeshStandardMaterial({ color: 0x2f538a, metalness: 0.55, roughness: 0.38, vertexColors: true }),
-    yellowMetal: new THREE.MeshStandardMaterial({ color: 0xb89328, metalness: 0.52, roughness: 0.4, vertexColors: true }),
-    militaryGreen: new THREE.MeshStandardMaterial({ color: 0x4b5e36, metalness: 0.25, roughness: 0.68, vertexColors: true }),
+    crate: new THREE.MeshStandardMaterial({ map: crateTex, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.88, envMapIntensity: 0.06, vertexColors: true }),
+    bookshelf: new THREE.MeshStandardMaterial({ map: bookshelfTex, roughness: 0.84, envMapIntensity: 0.06, vertexColors: true }),
+    metal: new THREE.MeshStandardMaterial({ color: 0x454c57, metalness: 0.52, roughness: 0.58, envMapIntensity: 0.22, vertexColors: true }),
+    redMetal: new THREE.MeshStandardMaterial({ color: 0xb5342c, metalness: 0.30, roughness: 0.62, envMapIntensity: 0.16, vertexColors: true }),
+    blueMetal: new THREE.MeshStandardMaterial({ color: 0x2f538a, metalness: 0.32, roughness: 0.60, envMapIntensity: 0.16, vertexColors: true }),
+    yellowMetal: new THREE.MeshStandardMaterial({ color: 0xb89328, metalness: 0.30, roughness: 0.62, envMapIntensity: 0.16, vertexColors: true }),
+    militaryGreen: new THREE.MeshStandardMaterial({ color: 0x4b5e36, metalness: 0.15, roughness: 0.78, envMapIntensity: 0.10, vertexColors: true }),
     water: new THREE.MeshStandardMaterial({
-      color: 0x356878,
-      emissive: 0x16414f,
-      emissiveIntensity: 0.35,
-      roughness: 0.1,
-      metalness: 0.25,
+      color: 0x284e5c,
+      emissive: 0x000000,
+      emissiveIntensity: 0,
+      roughness: 0.28,
+      metalness: 0.18,
+      envMapIntensity: 0.22,
       vertexColors: true,
     }),
-    bedRed: new THREE.MeshStandardMaterial({ color: 0x8f2929, roughness: 0.88, vertexColors: true }),
-    sofaBlue: new THREE.MeshStandardMaterial({ color: 0x2d4870, roughness: 0.85, vertexColors: true }),
-    pillowWhite: new THREE.MeshStandardMaterial({ color: 0xd1cec5, roughness: 0.9, vertexColors: true }),
-    lampGlow: new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfde047, emissiveIntensity: 0.35, roughness: 0.25 }),
-    neonSignGlow: new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.55, roughness: 0.25 }),
-    redNeonGlow: new THREE.MeshStandardMaterial({ color: 0xf87171, emissive: 0xdc2626, emissiveIntensity: 0.75, roughness: 0.25 }),
-    headlightGlow: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, emissive: 0xfef9c3, emissiveIntensity: 0.2, roughness: 0.2 }),
+    bedRed: new THREE.MeshStandardMaterial({ color: 0x8f2929, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    sofaBlue: new THREE.MeshStandardMaterial({ color: 0x2d4870, roughness: 0.9, envMapIntensity: 0.05, vertexColors: true }),
+    pillowWhite: new THREE.MeshStandardMaterial({ color: 0xd1cec5, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    lampGlow: new THREE.MeshStandardMaterial({ color: 0x525866, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.55, envMapIntensity: 0.12 }),
+    neonSignGlow: new THREE.MeshStandardMaterial({ color: 0x2c4738, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.55, envMapIntensity: 0.12 }),
+    redNeonGlow: new THREE.MeshStandardMaterial({ color: 0x5c2626, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.55, envMapIntensity: 0.12 }),
+    headlightGlow: new THREE.MeshStandardMaterial({ color: 0x64748b, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.48, envMapIntensity: 0.15 }),
     emberGlow: new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0xff6b1a, emissiveIntensity: 3.4, roughness: 0.45 }),
     toxicGlow: new THREE.MeshStandardMaterial({ color: 0x84cc16, emissive: 0x65a30d, emissiveIntensity: 2.0, roughness: 0.35 }),
-    sandbag: new THREE.MeshStandardMaterial({ map: sandbagTex, roughness: 0.94, vertexColors: true }),
-    gasSign: new THREE.MeshStandardMaterial({ map: gasSignTex, emissive: 0x7f1d1d, emissiveIntensity: 0.45, roughness: 0.35, vertexColors: true }),
-    metroSign: new THREE.MeshStandardMaterial({ map: metroSignTex, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
-    busSign: new THREE.MeshStandardMaterial({ map: busSignTex, side: THREE.DoubleSide, roughness: 0.38, vertexColors: true }),
-    newsstandSign: new THREE.MeshStandardMaterial({ map: newsstandSignTex, roughness: 0.45, vertexColors: true }),
-    oliveCanvas: new THREE.MeshStandardMaterial({ map: oliveCanvasTex, roughness: 0.92, vertexColors: true }),
-    trafficCone: new THREE.MeshStandardMaterial({ map: trafficConeTex, roughness: 0.48, vertexColors: true }),
+    sandbag: new THREE.MeshStandardMaterial({ map: sandbagTex, roughness: 0.96, envMapIntensity: 0.05, vertexColors: true }),
+    gasSign: new THREE.MeshStandardMaterial({ map: gasSignTex, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    metroSign: new THREE.MeshStandardMaterial({ map: metroSignTex, emissive: 0x000000, emissiveIntensity: 0, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    busSign: new THREE.MeshStandardMaterial({ map: busSignTex, side: THREE.DoubleSide, roughness: 0.68, envMapIntensity: 0.08, vertexColors: true }),
+    newsstandSign: new THREE.MeshStandardMaterial({ map: newsstandSignTex, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    oliveCanvas: new THREE.MeshStandardMaterial({ map: oliveCanvasTex, roughness: 0.94, envMapIntensity: 0.05, vertexColors: true }),
+    trafficCone: new THREE.MeshStandardMaterial({ map: trafficConeTex, roughness: 0.72, envMapIntensity: 0.08, vertexColors: true }),
+    explosiveBarrel: new THREE.MeshStandardMaterial({ map: explosiveBarrelTex, roughness: 0.55, metalness: 0.35, envMapIntensity: 0.14 }),
+    steelSafe: new THREE.MeshStandardMaterial({ map: steelSafeTex, roughness: 0.45, metalness: 0.55, envMapIntensity: 0.16, vertexColors: true }),
+    quarantineFabric: new THREE.MeshStandardMaterial({ map: quarantineFabricTex, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    graffitiDanger: new THREE.MeshStandardMaterial({
+      map: graffitiDangerTex,
+      transparent: true,
+      alphaTest: 0.25,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
+    graffitiShelter: new THREE.MeshStandardMaterial({
+      map: graffitiShelterTex,
+      transparent: true,
+      alphaTest: 0.25,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
+    graffitiArmory: new THREE.MeshStandardMaterial({
+      map: graffitiArmoryTex,
+      transparent: true,
+      alphaTest: 0.25,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
+    graffitiMetro: new THREE.MeshStandardMaterial({
+      map: graffitiMetroTex,
+      transparent: true,
+      alphaTest: 0.25,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      envMapIntensity: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      vertexColors: true,
+    }),
+    windUniforms,
   };
+
+  // GPU wind-sway animation on hanging vines and tree foliage (grass stays completely static)
+  applyWindSway(materials.vine, windUniforms, { strength: 0.11, speed: 1.9, pinMode: 'top' });
+  applyWindSway(materials.leaves, windUniforms, { strength: 0.055, speed: 1.45, pinMode: 'none' });
+  applyWindSway(materials.pineLeaves, windUniforms, { strength: 0.05, speed: 1.4, pinMode: 'none' });
 
   function makeZombieFace(skinPalette: string[], eyeColorHex: string): THREE.CanvasTexture {
     return createVoxelTexture(
@@ -1704,118 +2004,251 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     return [skinMat, skinMat, topMat, skinMat, new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.82 }), skinMat];
   }
 
+  function makeOutfitMat(
+    palette: string[],
+    seed: number,
+    overlay?: (ctx: CanvasRenderingContext2D) => void,
+    opts?: { roughness?: number; metalness?: number }
+  ): THREE.MeshStandardMaterial {
+    return new THREE.MeshStandardMaterial({
+      map: createVoxelTexture(
+        16,
+        16,
+        (ctx) => {
+          noisePixel(ctx, 16, 16, palette, seed);
+          if (overlay) overlay(ctx);
+        },
+        { maxAniso }
+      ),
+      roughness: opts?.roughness ?? 0.86,
+      metalness: opts?.metalness ?? 0,
+    });
+  }
+
   const greenSkin = ['#588742', '#4c7538', '#66994d', '#416630'];
+  const paleGreenSkin = ['#6d8c5a', '#5e784e', '#7b9c66', '#4d6340'];
   const feralSkin = ['#737867', '#65695b', '#827366'];
+  const charredSkin = ['#574b47', '#473d39', '#665650'];
   const bruteSkin = ['#485e3d', '#3b4f32', '#526b46'];
   const toxicSkin = ['#548738', '#68a33b', '#47752e'];
 
-  const zombieAppearances: Record<string, ZombieAppearance> = {
-    walker: {
-      headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin, '#1a2414')),
-      skinMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, greenSkin, 620), { maxAniso }),
-        roughness: 0.82,
-      }),
-      shirtMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(
-          16,
-          16,
-          (ctx) => {
-            noisePixel(ctx, 16, 16, ['#328fa3', '#29778a', '#3ca3ba'], 621);
-            ctx.fillStyle = '#538a3b';
-            ctx.fillRect(3, 10, 4, 4);
+  const greenSkinMat = makeOutfitMat(greenSkin, 620, undefined, { roughness: 0.82 });
+  const paleSkinMat = makeOutfitMat(paleGreenSkin, 621, undefined, { roughness: 0.82 });
+  const feralSkinMat = makeOutfitMat(feralSkin, 623, undefined, { roughness: 0.82 });
+  const charredSkinMat = makeOutfitMat(charredSkin, 624, undefined, { roughness: 0.84 });
+  const bruteSkinMat = makeOutfitMat(bruteSkin, 626, undefined, { roughness: 0.82 });
+  const toxicSkinMat = makeOutfitMat(toxicSkin, 629, undefined, { roughness: 0.78 });
+
+  const greenHead = buildHeadMaterials(greenSkin, makeZombieFace(greenSkin, '#1a2414'));
+  const paleHead = buildHeadMaterials(paleGreenSkin, makeZombieFace(paleGreenSkin, '#1e293b'));
+  const feralHead = buildHeadMaterials(feralSkin, makeZombieFace(feralSkin, '#dc2626'));
+  const charredHead = buildHeadMaterials(charredSkin, makeZombieFace(charredSkin, '#f97316'));
+  const bruteHead = buildHeadMaterials(bruteSkin, makeZombieFace(bruteSkin, '#f59e0b'), 0x334155);
+  const toxicHead = buildHeadMaterials(toxicSkin, makeZombieFace(toxicSkin, '#a3e635'));
+
+  const zombieAppearances: Record<'walker' | 'runner' | 'brute' | 'spitter', ZombieAppearance[]> = {
+    walker: [
+      // 1. Classic teal survivor shirt
+      {
+        headMats: greenHead,
+        skinMat: greenSkinMat,
+        shirtMat: makeOutfitMat(['#328fa3', '#29778a', '#3ca3ba'], 701, (c) => {
+          c.fillStyle = '#538a3b';
+          c.fillRect(3, 10, 4, 4);
+        }),
+        pantsMat: makeOutfitMat(['#463c8a', '#382f70'], 702),
+        eyeColor: 0xef4444,
+        hatType: 'none',
+      },
+      // 2. Hospital scrubs + medical mask
+      {
+        headMats: paleHead,
+        skinMat: paleSkinMat,
+        shirtMat: makeOutfitMat(['#0ea5a4', '#0d9488', '#14b8a6'], 703, (c) => {
+          c.fillStyle = '#991b1b';
+          c.fillRect(9, 4, 4, 5);
+          c.fillStyle = '#e2e8f0';
+          c.fillRect(2, 10, 4, 3);
+        }),
+        pantsMat: makeOutfitMat(['#0f766e', '#115e59'], 704),
+        eyeColor: 0xfef08a,
+        hatType: 'med_mask',
+      },
+      // 3. Police officer uniform + cap
+      {
+        headMats: greenHead,
+        skinMat: greenSkinMat,
+        shirtMat: makeOutfitMat(['#1e3a5f', '#172e4d', '#24456e'], 705, (c) => {
+          c.fillStyle = '#facc15';
+          c.fillRect(10, 4, 3, 3);
+          c.fillStyle = '#0f172a';
+          c.fillRect(0, 12, 16, 2);
+        }),
+        pantsMat: makeOutfitMat(['#172554', '#0f172a'], 706),
+        eyeColor: 0xef4444,
+        hatType: 'police_cap',
+      },
+      // 4. Red plaid flannel civilian
+      {
+        headMats: greenHead,
+        skinMat: greenSkinMat,
+        shirtMat: makeOutfitMat(['#991b1b', '#7f1d1d'], 707, (c) => {
+          c.fillStyle = '#1f2937';
+          c.fillRect(0, 4, 16, 2);
+          c.fillRect(0, 10, 16, 2);
+          c.fillRect(4, 0, 2, 16);
+          c.fillRect(10, 0, 2, 16);
+        }),
+        pantsMat: makeOutfitMat(['#374151', '#1f2937'], 708),
+        eyeColor: 0xef4444,
+        hatType: 'none',
+      },
+      // 5. Construction hi-vis vest + yellow hardhat
+      {
+        headMats: paleHead,
+        skinMat: paleSkinMat,
+        shirtMat: makeOutfitMat(['#ea580c', '#c2410c', '#f97316'], 709, (c) => {
+          c.fillStyle = '#eab308';
+          c.fillRect(0, 6, 16, 2);
+          c.fillRect(0, 11, 16, 2);
+          c.fillStyle = '#334155';
+          c.fillRect(6, 0, 4, 5);
+        }),
+        pantsMat: makeOutfitMat(['#334155', '#1e293b'], 710),
+        eyeColor: 0xf97316,
+        hatType: 'hardhat',
+      },
+      // 6. Tattered business suit & tie
+      {
+        headMats: paleHead,
+        skinMat: paleSkinMat,
+        shirtMat: makeOutfitMat(['#3f3f46', '#27272a', '#52525b'], 711, (c) => {
+          c.fillStyle = '#e5e7eb';
+          c.fillRect(6, 0, 4, 7);
+          c.fillStyle = '#991b1b';
+          c.fillRect(7, 2, 2, 9);
+        }),
+        pantsMat: makeOutfitMat(['#27272a', '#18181b'], 712),
+        eyeColor: 0xef4444,
+        hatType: 'none',
+      },
+    ],
+    runner: [
+      // 1. Bloodied crimson hoodie
+      {
+        headMats: feralHead,
+        skinMat: feralSkinMat,
+        shirtMat: makeOutfitMat(['#633636', '#4f2828'], 720, (c) => {
+          c.fillStyle = '#991b1b';
+          c.fillRect(4, 3, 8, 7);
+        }),
+        pantsMat: makeOutfitMat(['#332f2e', '#262322'], 721),
+        eyeColor: 0xff2222,
+        hatType: 'none',
+      },
+      // 2. Athletic track jacket
+      {
+        headMats: charredHead,
+        skinMat: charredSkinMat,
+        shirtMat: makeOutfitMat(['#1d4ed8', '#1e40af'], 722, (c) => {
+          c.fillStyle = '#f8fafc';
+          c.fillRect(1, 0, 2, 16);
+          c.fillRect(13, 0, 2, 16);
+          c.fillStyle = '#7f1d1d';
+          c.fillRect(5, 6, 5, 5);
+        }),
+        pantsMat: makeOutfitMat(['#0f172a', '#1e293b'], 723),
+        eyeColor: 0xff3b30,
+        hatType: 'none',
+      },
+      // 3. Torn hazmat jumpsuit
+      {
+        headMats: feralHead,
+        skinMat: feralSkinMat,
+        shirtMat: makeOutfitMat(['#ca8a04', '#a16207'], 724, (c) => {
+          c.fillStyle = '#1c1917';
+          c.fillRect(2, 5, 5, 4);
+          c.fillStyle = '#7f1d1d';
+          c.fillRect(8, 8, 6, 5);
+        }),
+        pantsMat: makeOutfitMat(['#a16207', '#854d0e'], 725),
+        eyeColor: 0xfef08a,
+        hatType: 'med_mask',
+      },
+    ],
+    brute: [
+      // 1. Tactical SWAT riot armor
+      {
+        headMats: bruteHead,
+        skinMat: bruteSkinMat,
+        shirtMat: makeOutfitMat(
+          ['#283548', '#1e293b', '#3b4a61'],
+          730,
+          (c) => {
+            c.fillStyle = '#eab308';
+            c.fillRect(2, 2, 12, 2);
           },
-          { maxAniso }
+          { roughness: 0.6, metalness: 0.25 }
         ),
-        roughness: 0.86,
-      }),
-      pantsMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#463c8a', '#382f70'], 622), { maxAniso }),
-        roughness: 0.88,
-      }),
-      eyeColor: 0xef4444,
-      hatType: 'none',
-    },
-    runner: {
-      headMats: buildHeadMaterials(feralSkin, makeZombieFace(feralSkin, '#dc2626')),
-      skinMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, feralSkin, 623), { maxAniso }),
-        roughness: 0.82,
-      }),
-      shirtMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(
-          16,
-          16,
-          (ctx) => {
-            noisePixel(ctx, 16, 16, ['#633636', '#4f2828'], 624);
-            ctx.fillStyle = '#991b1b';
-            ctx.fillRect(4, 3, 8, 7);
-          },
-          { maxAniso }
-        ),
-        roughness: 0.85,
-      }),
-      pantsMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#332f2e', '#262322'], 625), { maxAniso }),
-        roughness: 0.88,
-      }),
-      eyeColor: 0xff2222,
-      hatType: 'none',
-    },
-    brute: {
-      headMats: buildHeadMaterials(bruteSkin, makeZombieFace(bruteSkin, '#f59e0b'), 0x334155),
-      skinMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, bruteSkin, 626), { maxAniso }),
-        roughness: 0.82,
-      }),
-      shirtMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(
-          16,
-          16,
-          (ctx) => {
-            noisePixel(ctx, 16, 16, ['#283548', '#1e293b', '#3b4a61'], 627);
-            ctx.fillStyle = '#eab308';
-            ctx.fillRect(2, 2, 12, 2);
-          },
-          { maxAniso }
-        ),
-        roughness: 0.6,
-        metalness: 0.25,
-      }),
-      pantsMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#273245', '#1b2433'], 628), { maxAniso }),
-        roughness: 0.82,
-      }),
-      eyeColor: 0xf59e0b,
-      hatType: 'riot_helmet',
-    },
-    spitter: {
-      headMats: buildHeadMaterials(toxicSkin, makeZombieFace(toxicSkin, '#a3e635')),
-      skinMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, toxicSkin, 629), { maxAniso }),
-        roughness: 0.78,
-      }),
-      shirtMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(
-          16,
-          16,
-          (ctx) => {
-            noisePixel(ctx, 16, 16, ['#4e5e36', '#3d4a29'], 630);
-            ctx.fillStyle = '#84cc16';
-            ctx.fillRect(3, 4, 4, 4);
-            ctx.fillRect(9, 8, 4, 5);
-          },
-          { maxAniso }
-        ),
-        roughness: 0.82,
-      }),
-      pantsMat: new THREE.MeshStandardMaterial({
-        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#3a402f', '#2c3023'], 631), { maxAniso }),
-        roughness: 0.85,
-      }),
-      eyeColor: 0xa3e635,
-      hatType: 'toxic_cysts',
-    },
+        pantsMat: makeOutfitMat(['#273245', '#1b2433'], 731, undefined, { roughness: 0.82 }),
+        eyeColor: 0xf59e0b,
+        hatType: 'riot_helmet',
+      },
+      // 2. Heavy construction foreman
+      {
+        headMats: bruteHead,
+        skinMat: bruteSkinMat,
+        shirtMat: makeOutfitMat(['#78350f', '#451a03'], 732, (c) => {
+          c.fillStyle = '#facc15';
+          c.fillRect(0, 4, 16, 3);
+          c.fillRect(0, 10, 16, 3);
+        }),
+        pantsMat: makeOutfitMat(['#292524', '#1c1917'], 733),
+        eyeColor: 0xf59e0b,
+        hatType: 'hardhat',
+      },
+      // 3. Military camo juggernaut
+      {
+        headMats: bruteHead,
+        skinMat: bruteSkinMat,
+        shirtMat: makeOutfitMat(['#3f4f2f', '#2f3d23', '#52633e'], 734, (c) => {
+          c.fillStyle = '#1c1917';
+          c.fillRect(3, 4, 10, 8);
+        }),
+        pantsMat: makeOutfitMat(['#364229', '#252e1c'], 735),
+        eyeColor: 0xfbbf24,
+        hatType: 'riot_helmet',
+      },
+    ],
+    spitter: [
+      // 1. Toxic lab researcher
+      {
+        headMats: toxicHead,
+        skinMat: toxicSkinMat,
+        shirtMat: makeOutfitMat(['#4e5e36', '#3d4a29'], 740, (c) => {
+          c.fillStyle = '#84cc16';
+          c.fillRect(3, 4, 4, 4);
+          c.fillRect(9, 8, 4, 5);
+        }),
+        pantsMat: makeOutfitMat(['#3a402f', '#2c3023'], 741),
+        eyeColor: 0xa3e635,
+        hatType: 'toxic_cysts',
+      },
+      // 2. Biohazard containment suit
+      {
+        headMats: toxicHead,
+        skinMat: toxicSkinMat,
+        shirtMat: makeOutfitMat(['#a3b142', '#7d8a2d'], 742, (c) => {
+          c.fillStyle = '#365314';
+          c.fillRect(2, 2, 6, 5);
+          c.fillStyle = '#bef264';
+          c.fillRect(7, 7, 6, 6);
+        }),
+        pantsMat: makeOutfitMat(['#657022', '#4d5717'], 743),
+        eyeColor: 0xbef264,
+        hatType: 'toxic_cysts',
+      },
+    ],
   };
 
   return { materials, zombieAppearances };
