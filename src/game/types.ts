@@ -164,7 +164,7 @@ export interface AlarmZone {
 export interface MinimapMarker {
   x: number;
   z: number;
-  kind: 'metro' | 'campfire' | 'barrel' | 'vault' | 'weapon';
+  kind: 'metro' | 'campfire' | 'barrel' | 'vault' | 'weapon' | 'watchtower' | 'bridge';
   label?: string;
 }
 
@@ -257,12 +257,34 @@ export interface MinimapBuilding {
   looted?: boolean;
 }
 
+export type AnimalSpecies = 'deer' | 'fox' | 'rabbit' | 'bird';
+
+export interface AnimalEntity {
+  id: number;
+  root: THREE.Group;
+  headPivot?: THREE.Group;
+  tailPivot?: THREE.Group;
+  leftWingPivot?: THREE.Group;
+  rightWingPivot?: THREE.Group;
+  legPivots: THREE.Group[];
+  species: AnimalSpecies;
+  pos: THREE.Vector3;
+  homePos: THREE.Vector3;
+  baseY: number;
+  angle: number;
+  speed: number;
+  wanderTimer: number;
+  idleTimer: number;
+  fleeTimer: number;
+  phase: number;
+}
+
 export interface MinimapRoad {
   x: number;
   z: number;
   w: number;
   d: number;
-  kind: 'road' | 'sidewalk';
+  kind: 'road' | 'sidewalk' | 'creek' | 'trail';
 }
 
 export type MapItemCategory =
@@ -297,6 +319,8 @@ export type MapItemType =
   | 'construction_site'
   | 'skybridge'
   | 'cabin_forest'
+  | 'campsite_forest'
+  | 'ranger_post'
   | 'hospital'
   | 'police_station'
   | 'supermarket'
@@ -317,13 +341,19 @@ export type MapItemType =
   | 'sign_stop'
   | 'sign_warning'
   | 'sign_highway'
+  | 'trail_sign'
   | 'traffic_light'
   | 'barrier'
   | 'sandbag_wall'
   | 'chain_fence'
   | 'tree_oak'
   | 'tree_pine'
+  | 'tree_sequoia'
   | 'tree_dead'
+  | 'tree_stump'
+  | 'tall_grass'
+  | 'boulder'
+  | 'fallen_log'
   | 'bush'
   | 'planter'
   | 'bench'
@@ -377,6 +407,8 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'house_2', category: 'buildings', label: 'Sobrado 2 Pisos', w: 10, h: 11, d: 10, defaultSnap: 2, color: '#b45309' },
   { type: 'house_ruined', category: 'buildings', label: 'Casa Abandonada', w: 10, h: 7.2, d: 8, defaultSnap: 2, color: '#78716c' },
   { type: 'cabin_forest', category: 'buildings', label: 'Cabana Floresta', w: 8, h: 5.5, d: 8, defaultSnap: 2, color: '#92400e' },
+  { type: 'campsite_forest', category: 'buildings', label: 'Acampamento Floresta', w: 7, h: 2.6, d: 7, defaultSnap: 2, color: '#65a30d' },
+  { type: 'ranger_post', category: 'buildings', label: 'Posto de Vigia Florestal', w: 6.4, h: 14.0, d: 6.4, defaultSnap: 2, color: '#b45309' },
   { type: 'building_apt', category: 'buildings', label: 'Prédio 3 Andares', w: 14, h: 12.6, d: 12, defaultSnap: 2, color: '#c2410c' },
   { type: 'building_office', category: 'buildings', label: 'Torre Escritório', w: 14, h: 16.4, d: 12, defaultSnap: 2, color: '#64748b' },
   { type: 'skyscraper', category: 'buildings', label: 'Arranha-Céu Ruínas', w: 14, h: 20, d: 14, defaultSnap: 2, color: '#52525b' },
@@ -411,6 +443,7 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'sign_stop', category: 'signs', label: 'Placa PARE', w: 0.9, h: 3.0, d: 0.4, defaultSnap: 1, color: '#dc2626' },
   { type: 'sign_warning', category: 'signs', label: 'Placa Alerta', w: 0.9, h: 3.0, d: 0.4, defaultSnap: 1, color: '#facc15' },
   { type: 'sign_highway', category: 'signs', label: 'Placa Rodovia', w: 4.6, h: 4.8, d: 0.6, defaultSnap: 1, color: '#15803d' },
+  { type: 'trail_sign', category: 'signs', label: 'Placa de Trilha', w: 1.4, h: 2.8, d: 0.6, defaultSnap: 1, color: '#92400e' },
   { type: 'traffic_light', category: 'signs', label: 'Semáforo', w: 1.8, h: 5.2, d: 0.8, defaultSnap: 1, color: '#f97316' },
   { type: 'barrier', category: 'signs', label: 'Barreira Trânsito', w: 2.2, h: 1.1, d: 0.75, defaultSnap: 1, color: '#ea580c' },
   { type: 'sandbag_wall', category: 'signs', label: 'Barricada Sacos', w: 3.6, h: 1.1, d: 1.0, defaultSnap: 1, color: '#a3906b' },
@@ -419,7 +452,12 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   // Natureza & Mobiliário Urbano
   { type: 'tree_oak', category: 'nature', label: 'Árvore Carvalho', w: 5.0, h: 6.8, d: 5.0, defaultSnap: 2, paintable: true, color: '#22c55e' },
   { type: 'tree_pine', category: 'nature', label: 'Pinheiro', w: 5.0, h: 8.2, d: 5.0, defaultSnap: 2, paintable: true, color: '#15803d' },
+  { type: 'tree_sequoia', category: 'nature', label: 'Secoia Gigante', w: 7.0, h: 24.0, d: 7.0, defaultSnap: 2, paintable: true, color: '#9a3412' },
   { type: 'tree_dead', category: 'nature', label: 'Árvore Seca', w: 2.4, h: 4.4, d: 1.0, defaultSnap: 1, color: '#78350f' },
+  { type: 'tree_stump', category: 'nature', label: 'Toco com Musgo', w: 2.2, h: 1.5, d: 2.2, defaultSnap: 1, paintable: true, color: '#7c2d12' },
+  { type: 'tall_grass', category: 'nature', label: 'Grama Alta', w: 6.0, h: 1.5, d: 6.0, defaultSnap: 2, paintable: true, color: '#65a30d' },
+  { type: 'boulder', category: 'nature', label: 'Rocha Musgosa', w: 3.2, h: 2.2, d: 3.2, defaultSnap: 1, color: '#64748b' },
+  { type: 'fallen_log', category: 'nature', label: 'Tronco Caído', w: 6.0, h: 1.4, d: 1.8, defaultSnap: 1, color: '#7c2d12' },
   { type: 'bush', category: 'nature', label: 'Arbusto Florido', w: 1.6, h: 1.4, d: 1.6, defaultSnap: 1, paintable: true, color: '#4ade80' },
   { type: 'planter', category: 'nature', label: 'Jardineira', w: 1.8, h: 1.3, d: 1.8, defaultSnap: 1, color: '#84cc16' },
   { type: 'bench', category: 'nature', label: 'Banco de Praça', w: 2.2, h: 1.0, d: 0.8, defaultSnap: 1, color: '#b45309' },
@@ -470,6 +508,7 @@ export interface HudSnapshot {
   reloading: boolean;
   sprinting: boolean;
   ads: boolean;
+  flyMode: boolean;
   flashlightOn: boolean;
   hour: number;
   day: number;

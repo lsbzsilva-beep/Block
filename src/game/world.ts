@@ -6,11 +6,29 @@ import {
   createKeyMesh,
   createWorldWeaponMesh,
 } from './entities';
-import type { MaterialBank } from './textures';
+import { applyWindSway, type MaterialBank } from './textures';
+import {
+  CHUNK_GRID_HALF,
+  CHUNK_SIZE as TERRAIN_CHUNK_SIZE,
+  CITY_HALF_SIZE,
+  CREEK_WATER_Y,
+  extractFlatPads,
+  getCreekInfo,
+  getEastCreekX,
+  getNorthCreekZ,
+  getTerrainHeight,
+  getWestCreekX,
+  isNearForestCreek,
+  MAP_HALF_SIZE,
+  WATERFALL_POND_RADIUS,
+  WATERFALL_POND_X,
+  WATERFALL_POND_Z,
+} from './terrain';
 import {
   MAP_CATALOG,
   type AABB,
   type AlarmZone,
+  type AnimalSpecies,
   type ExplosiveBarrel,
   type KeyId,
   type LightSourceAnchor,
@@ -48,6 +66,7 @@ export interface SmokeAnchor {
   x: number;
   y: number;
   z: number;
+  kind?: 'smoke' | 'mist';
 }
 
 export interface WorldBuildResult {
@@ -66,6 +85,7 @@ export interface WorldBuildResult {
   explosiveBarrels: ExplosiveBarrel[];
   undergroundZones: UndergroundZone[];
   alarmZones: AlarmZone[];
+  animalSpawns: Array<{ species: AnimalSpecies; x: number; y: number; z: number; angle: number }>;
 }
 
 function hashPos(x: number, z: number): number {
@@ -102,8 +122,10 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   // 1. Central Plaza
   push('plaza_central', 0, 0, 0);
 
-  // 2. Seamless 7x7 Planned Road Grid creating 36 Full Explorable City Blocks (6x6)
+  // 2. Seamless 11x11 Planned Road Grid creating 100 Full Explorable City Blocks (10x10, ±253)
   const xBands: Array<[number, number]> = [
+    [-237, -228],
+    [-191.5, -182.5],
     [-146, -137],
     [-100.5, -91.5],
     [-53, -43],
@@ -111,8 +133,12 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [43, 53],
     [91.5, 100.5],
     [137, 146],
+    [182.5, 191.5],
+    [228, 237],
   ];
   const zBands: Array<[number, number]> = [
+    [-237, -228],
+    [-191.5, -182.5],
     [-146, -137],
     [-100.5, -91.5],
     [-53, -43],
@@ -120,6 +146,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [43, 53],
     [91.5, 100.5],
     [137, 146],
+    [182.5, 191.5],
+    [228, 237],
   ];
   xBands.forEach(([x0, x1]) => {
     zBands.forEach(([z0, z1]) => {
@@ -132,56 +160,68 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   });
 
   const intervals: Array<[number, number]> = [
-    [-160, -146],
+    [-253, -237],
+    [-228, -191.5],
+    [-182.5, -146],
     [-137, -100.5],
     [-91.5, -53],
     [-43, -6],
     [6, 43],
     [53, 91.5],
     [100.5, 137],
-    [146, 160],
+    [146, 182.5],
+    [191.5, 228],
+    [237, 253],
   ];
   xBands.forEach(([x0, x1], xi) => {
     intervals.forEach(([z0, z1], zi) => {
-      if ((xi === 0 || xi === 6) && (zi === 0 || zi === 7)) return;
+      if ((xi === 0 || xi === 10) && (zi === 0 || zi === 11)) return;
       push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
         w: x1 - x0,
         d: z1 - z0,
-        variant: xi >= 1 && xi <= 5 ? 1 : 0, // N-S dashed stripes
+        variant: xi >= 1 && xi <= 9 ? 1 : 0, // N-S dashed stripes
       });
     });
   });
   zBands.forEach(([z0, z1], zi) => {
     intervals.forEach(([x0, x1], xi) => {
-      if ((zi === 0 || zi === 6) && (xi === 0 || xi === 7)) return;
+      if ((zi === 0 || zi === 10) && (xi === 0 || xi === 11)) return;
       push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
         w: x1 - x0,
         d: z1 - z0,
-        variant: zi >= 1 && zi <= 5 ? 2 : 0, // E-W dashed stripes
+        variant: zi >= 1 && zi <= 9 ? 2 : 0, // E-W dashed stripes
       });
     });
   });
 
-  // 3. 36 City Block Sidewalk Bases + Outer Perimeter Belt Sidewalk Strips
+  // 3. 100 City Block Sidewalk Bases + Outer Perimeter Belt Sidewalk Strips
   const xRanges: Array<[number, number]> = [
+    [-228, -191.5],
+    [-182.5, -146],
     [-137, -100.5],
     [-91.5, -53],
     [-43, -6],
     [6, 43],
     [53, 91.5],
     [100.5, 137],
+    [146, 182.5],
+    [191.5, 228],
   ];
   const zRanges: Array<[number, number]> = [
+    [-228, -191.5],
+    [-182.5, -146],
     [-137, -100.5],
     [-91.5, -53],
     [-43, -6],
     [6, 43],
     [53, 91.5],
     [100.5, 137],
+    [146, 182.5],
+    [191.5, 228],
   ];
   xRanges.forEach(([xMin, xMax], xi) => {
     zRanges.forEach(([zMin, zMax], zi) => {
-      const isInner = xi >= 1 && xi <= 4 && zi >= 1 && zi <= 4;
+      const isInner = xi >= 3 && xi <= 6 && zi >= 3 && zi <= 6;
       push('sidewalk_rect', (xMin + xMax) / 2, (zMin + zMax) / 2, 0, {
         w: xMax - xMin,
         d: zMax - zMin,
@@ -190,14 +230,14 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     });
   });
 
-  // Outer Perimeter Belt Sidewalks (framing the ±141.5 ring road on all 4 sides)
+  // Outer Perimeter Belt Sidewalks (framing the ±232.5 ring road on all 4 sides)
   xRanges.forEach(([xMin, xMax]) => {
-    push('sidewalk_rect', (xMin + xMax) / 2, -154, 0, { w: xMax - xMin, d: 16, variant: 0 });
-    push('sidewalk_rect', (xMin + xMax) / 2, 154, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, -245, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, 245, 0, { w: xMax - xMin, d: 16, variant: 0 });
   });
   zRanges.forEach(([zMin, zMax]) => {
-    push('sidewalk_rect', -154, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
-    push('sidewalk_rect', 154, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', -245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', 245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
   });
 
   // 4. Zebra Crosswalks & Manholes
@@ -222,6 +262,10 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [0, 90, 0, 10, 2.4],
     [-90, 0, Math.PI / 2, 10, 2.4],
     [90, 0, Math.PI / 2, 10, 2.4],
+    [0, -181, 0, 10, 2.4],
+    [0, 181, 0, 10, 2.4],
+    [-181, 0, Math.PI / 2, 10, 2.4],
+    [181, 0, Math.PI / 2, 10, 2.4],
   ].forEach(([cx, cz, r, w, d]) => {
     push('crosswalk', cx, cz, r, { w, d });
   });
@@ -239,11 +283,17 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [-96, 24],
     [24, 96],
     [-24, -96],
+    [187, -24],
+    [-187, 24],
+    [24, 187],
+    [-24, -187],
   ].forEach(([mx, mz]) => push('manhole', mx, mz, 0));
 
-  // 5. Highway Overpass spanning the North Avenue & Skyline Ferris Wheel
+  // 5. Highway Overpasses & Skyline Ferris Wheels
   push('overpass', 0, -48, 0);
-  push('ferris_wheel', -72, -153, 0);
+  push('overpass', 0, 187, 0);
+  push('ferris_wheel', -72, -244, 0);
+  push('ferris_wheel', 164, 244, 0);
 
   // 6. Inner Core Districts (All doors oriented outward toward fronting avenues)
   // NE Inner Block: Biohazard Ruined Skyscraper & Civic District
@@ -272,60 +322,50 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('hospital', 34, 34, 0);
 
   // 7. Mid-Ring Blocks (4 street-facing buildings per block)
-  // East Mid Block
   push('corner_shop', 62, -34, Math.PI, { variant: 1 });
   push('skyscraper', 82, -34, Math.PI, { floors: 5, variant: 0 });
   push('building_office', 62, -16, -Math.PI / 2, { floors: 4 });
   push('house_2', 82, -14, 0, { variant: 3 });
 
-  // NE Mid Block (Overpass Corridor)
   push('skyscraper', 62, -84, Math.PI, { floors: 6, variant: 0 });
   push('building_apt', 82, -84, Math.PI, { floors: 4, variant: 1 });
   push('building_office', 62, -60, 0, { floors: 3 });
   push('house_1', 82, -60, 0, { variant: 2 });
 
-  // SE Mid Block
   push('house_2', 62, 14, Math.PI, { variant: 2 });
   push('house_ruined', 82, 14, Math.PI);
   push('building_apt', 62, 34, 0, { floors: 4, variant: 0 });
   push('corner_shop', 82, 34, 0, { variant: 0 });
 
-  // West Mid Block
   push('building_apt', -82, -34, Math.PI, { floors: 4, variant: 2 });
   push('building_office', -62, -34, Math.PI, { floors: 4 });
   push('house_2', -82, -14, 0, { variant: 1 });
   push('skyscraper', -62, -17, Math.PI / 2, { floors: 6, variant: 0 });
 
-  // NW Mid Block (Overpass Corridor)
   push('building_office', -82, -84, Math.PI, { floors: 4 });
   push('skyscraper', -62, -84, Math.PI, { floors: 6, variant: 1 });
   push('corner_shop', -82, -60, 0, { variant: 0 });
   push('building_apt', -62, -60, 0, { floors: 3, variant: 2 });
 
-  // SW Mid Block (Police District)
   push('house_2', -82, 13, Math.PI, { variant: 1 });
   push('house_1', -62, 13, Math.PI, { variant: 3 });
   push('building_apt', -82, 34, 0, { floors: 3, variant: 2 });
   push('police_station', -62, 32, Math.PI / 2);
 
-  // North-West Mid Block (Overpass Corridor & Connected Metro North Station)
   push('building_apt', -34, -84, Math.PI, { floors: 4, variant: 1 });
   push('skyscraper', -15, -84, Math.PI, { floors: 5, variant: 0 });
   push('house_2', -35, -60, 0, { variant: 1 });
   push('corner_shop', -22, -60, 0, { variant: 0 });
   push('metro_entrance', -12, -60, 0);
 
-  // North-East Mid Block (Overpass Corridor & Construction)
   push('skyscraper', 15, -84, Math.PI, { floors: 6, variant: 0 });
   push('construction_site', 34, -84, Math.PI);
   push('building_office', 15, -60, 0, { floors: 3 });
   push('building_apt', 34, -60, 0, { floors: 3, variant: 4 });
 
-  // Skybridges connecting opposite Skyscrapers over main North Avenue
   push('skybridge', 0, -17, 0, { w: 17 });
   push('skybridge', 0, -84, 0, { w: 17 });
 
-  // SW Mid-Outer Block: Urban Park Square
   push('house_1', -83, 60, Math.PI, { variant: 1 });
   push('corner_shop', -82, 83, 0, { variant: 1 });
   push('watchtower', -64, 72, 0);
@@ -338,26 +378,22 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('bush', -68, 65, 0);
   push('bush', -68, 79, 0);
 
-  // South-Central-West Mid-Outer Block (Fuel & Connected Metro South Station)
   push('gas_station', -34, 61, Math.PI);
   push('house_1', -14, 60, Math.PI, { variant: 2 });
   push('building_office', -34, 83, 0, { floors: 3 });
   push('metro_entrance', -12, 83, Math.PI);
 
-  // South-Central-East Mid-Outer Block (Residential Apartments)
   push('building_apt', 15, 61, Math.PI, { floors: 4, variant: 3 });
   push('house_2', 34, 61, Math.PI, { variant: 4 });
   push('building_apt', 15, 83, 0, { floors: 3, variant: 1 });
   push('house_ruined', 34, 83, 0);
 
-  // South-East Mid-Outer Block
   push('corner_shop', 62, 60, Math.PI, { variant: 0 });
   push('skyscraper', 82, 61, Math.PI, { floors: 5, variant: 0 });
   push('house_2', 63, 83, 0, { variant: 1 });
   push('building_office', 82, 83, 0, { floors: 4 });
 
-  // 7B. Expanded 6x6 Outer Ring Districts (Centers at ±118.75, covering blocks 100.5..137)
-  // North Outer Row (z in [-137, -100.5], center -118.75)
+  // 7B. Mid-Outer Ring Districts (centers at ±118.75)
   push('skyscraper', -128, -128, Math.PI, { floors: 5, variant: 1 });
   push('building_apt', -109, -128, Math.PI, { floors: 3, variant: 0 });
   push('house_2', -128, -109, 0, { variant: 2 });
@@ -388,7 +424,6 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('house_2', 109, -128, Math.PI, { variant: 1 });
   push('building_apt', 128, -109, 0, { floors: 3, variant: 3 });
 
-  // South Outer Row (z in [100.5, 137], center +118.75)
   push('house_2', -128, 109, Math.PI, { variant: 0 });
   push('skyscraper', -109, 109, Math.PI, { floors: 5, variant: 0 });
   push('house_1', -128, 128, 0, { variant: 2 });
@@ -419,7 +454,6 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('building_apt', 110, 128, 0, { floors: 4, variant: 2 });
   push('skyscraper', 128, 128, 0, { floors: 6, variant: 0 });
 
-  // West Outer Column (x in [-137, -100.5], center -118.75, intermediate rows)
   push('house_ruined', -109, -82, Math.PI / 2);
   push('building_apt', -109, -62, Math.PI / 2, { floors: 3, variant: 2 });
   push('skyscraper', -128, -82, -Math.PI / 2, { floors: 5, variant: 0 });
@@ -439,7 +473,6 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('skyscraper', -128, 62, -Math.PI / 2, { floors: 5, variant: 1 });
   push('gas_station', -128, 82, -Math.PI / 2);
 
-  // East Outer Column (x in [100.5, 137], center +118.75, intermediate rows)
   push('building_office', 109, -82, -Math.PI / 2, { floors: 4 });
   push('house_2', 109, -62, -Math.PI / 2, { variant: 1 });
   push('skyscraper', 128, -82, Math.PI / 2, { floors: 6, variant: 0 });
@@ -460,6 +493,111 @@ export function getDefaultCityItems(): PlacedMapItem[] {
 
   push('crashed_heli', -48, -72, -0.55);
 
+  // 7C. 64 Expanded Outer-Ring City Blocks (xi or zi in {0, 1, 8, 9}, spanning ±146..±228)
+  const outerSpecials = new Map<string, string>([
+    ['0,2', 'park'],
+    ['1,5', 'hospital'],
+    ['5,1', 'police'],
+    ['8,4', 'supermarket'],
+    ['9,7', 'military'],
+    ['2,9', 'church'],
+    ['7,0', 'gas'],
+    ['4,8', 'construction'],
+    ['1,1', 'ruins'],
+    ['8,8', 'park'],
+    ['8,1', 'hospital'],
+    ['1,8', 'police'],
+    ['9,2', 'gas'],
+    ['0,7', 'construction'],
+    ['3,9', 'supermarket'],
+    ['6,0', 'military'],
+  ]);
+  xRanges.forEach(([xMin, xMax], xi) => {
+    zRanges.forEach(([zMin, zMax], zi) => {
+      if (xi >= 2 && xi <= 7 && zi >= 2 && zi <= 7) return;
+      const cx = (xMin + xMax) * 0.5;
+      const cz = (zMin + zMax) * 0.5;
+      const h = hashPos(xi * 17.3 + 3.1, zi * 29.7 + 7.4);
+      const role = outerSpecials.get(`${xi},${zi}`);
+      const isEdge = xi === 0 || xi === 9 || zi === 0 || zi === 9;
+
+      if (role === 'park') {
+        push('watchtower', cx - 6, cz, 0);
+        push('bench', cx + 4, cz - 8, 0);
+        push('bench', cx + 4, cz + 8, Math.PI);
+        push('tree_oak', cx - 10, cz - 10, 0);
+        push('tree_pine', cx + 10, cz - 10, 0);
+        push('tree_oak', cx + 10, cz + 10, 0);
+        push('tree_pine', cx - 10, cz + 10, 0);
+        push('bush', cx + 3, cz, 0);
+        push('campfire', cx + 8, cz + 2, 0);
+      } else if (role === 'hospital') {
+        push('hospital', cx - 7, cz - 8, Math.PI);
+        push('van_white', cx + 10, cz - 11, Math.PI / 2);
+        push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 1 });
+        push('corner_shop', cx - 9, cz + 9, 0, { variant: 0 });
+      } else if (role === 'police') {
+        push('police_station', cx - 7, cz + 7, 0);
+        push('car_police', cx + 10, cz + 7, 0);
+        push('house_2', cx - 9, cz - 9, Math.PI, { variant: 2 });
+        push('building_office', cx + 9, cz - 9, Math.PI, { floors: 4 });
+      } else if (role === 'supermarket') {
+        push('supermarket', cx + 7, cz - 8, Math.PI);
+        push('corner_shop', cx - 9, cz + 9, 0, { variant: 1 });
+        push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 2 });
+        push('loot_crate', cx - 8, cz - 8, 0);
+      } else if (role === 'military') {
+        push('military_camp', cx - 7, cz + 7, 0);
+        push('watchtower', cx + 9, cz - 8, 0);
+        push('house_ruined', cx - 9, cz - 9, Math.PI);
+        push('explosive_barrel', cx + 11, cz + 8, 0);
+      } else if (role === 'church') {
+        push('church', cx - 6, cz - 2, -Math.PI / 2);
+        push('house_2', cx + 9, cz - 9, Math.PI, { variant: 1 });
+        push('house_1', cx + 9, cz + 9, 0, { variant: 2 });
+      } else if (role === 'gas') {
+        push('gas_station', cx - 7, cz - 8, Math.PI);
+        push('car_red', cx + 9, cz - 8, Math.PI / 2);
+        push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 0 });
+        push('explosive_barrel', cx + 11, cz - 2, 0);
+      } else if (role === 'construction') {
+        push('construction_site', cx - 6, cz - 7, Math.PI);
+        push('building_apt', cx - 9, cz + 9, 0, { floors: 3, variant: 3 });
+        push('dumpster', cx + 10, cz + 9, 0);
+      } else if (role === 'ruins') {
+        push('house_ruined', cx - 9, cz - 9, Math.PI);
+        push('skyscraper', cx + 9, cz - 9, Math.PI, { floors: 5, variant: 1 });
+        push('house_ruined', cx - 9, cz + 9, 0);
+        push('crashed_heli', cx + 7, cz + 7, 0.5);
+        push('fire_barrel', cx, cz, 0);
+      } else {
+        const slots = [
+          { sx: cx - 9.5, sz: cz - 9.5, rot: Math.PI },
+          { sx: cx + 9.5, sz: cz - 9.5, rot: Math.PI },
+          { sx: cx - 9.5, sz: cz + 9.5, rot: 0 },
+          { sx: cx + 9.5, sz: cz + 9.5, rot: 0 },
+        ];
+        slots.forEach((s, si) => {
+          const sh = hashPos(s.sx * 0.7, s.sz * 1.1);
+          if (isEdge) {
+            const kind: MapItemType =
+              sh < 0.28 ? 'house_1' : sh < 0.54 ? 'house_2' : sh < 0.74 ? 'house_ruined' : sh < 0.90 ? 'building_apt' : 'corner_shop';
+            push(kind, s.sx, s.sz, s.rot, { floors: 3, variant: (xi + zi + si) % 5 });
+          } else {
+            const kind: MapItemType =
+              sh < 0.28 ? 'skyscraper' : sh < 0.52 ? 'building_office' : sh < 0.74 ? 'building_apt' : sh < 0.88 ? 'corner_shop' : 'house_2';
+            push(kind, s.sx, s.sz, s.rot, {
+              floors: kind === 'skyscraper' ? 5 + (si % 2) : 3 + (si % 2),
+              variant: (xi + zi + si) % 5,
+            });
+          }
+        });
+        if (h > 0.62) push(h > 0.82 ? 'tree_pine' : 'tree_oak', cx, cz, 0);
+        if (h < 0.24) push('fire_barrel', cx, cz, 0);
+      }
+    });
+  });
+
   // 8. Street Signs, Traffic Lights, Sandbag Checkpoints, Fences & Road Barriers
   push('sign_stop', -6.8, -13.8, 0);
   push('sign_stop', 6.8, 13.8, Math.PI);
@@ -470,6 +608,7 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('sign_stop', -42.5, -42.5, Math.PI / 4);
   push('sign_warning', 42.5, 42.5, -Math.PI / 4);
   push('sign_highway', 6.2, -42.5, 0);
+  push('sign_highway', -6.2, -181, 0);
   push('sign_stop', -90.5, -6.8, Math.PI / 2);
   push('sign_stop', 90.5, 6.8, -Math.PI / 2);
 
@@ -479,6 +618,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('traffic_light', 6.6, 42.5, Math.PI);
   push('traffic_light', -6.6, 90.5, 0);
   push('traffic_light', 6.6, -90.5, Math.PI);
+  push('traffic_light', -6.6, -181, 0);
+  push('traffic_light', 6.6, 181, Math.PI);
 
   [
     [-3.5, 40, 0],
@@ -489,6 +630,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [3.5, 92, 0],
     [92, -3.5, Math.PI / 2],
     [-92, 3.5, Math.PI / 2],
+    [-3.5, 181, 0],
+    [181, -3.5, Math.PI / 2],
   ].forEach(([sx, sz, sr]) => push('sandbag_wall', sx, sz, sr));
 
   [
@@ -500,6 +643,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [-54.5, 24, Math.PI / 2],
     [102, -24, -Math.PI / 2],
     [-102, 24, Math.PI / 2],
+    [193, -24, -Math.PI / 2],
+    [-193, 24, Math.PI / 2],
   ].forEach(([bx, bz, br]) => push('bus_stop', bx, bz, br));
 
   [
@@ -539,6 +684,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [48, 32],
     [96, -32],
     [-96, 32],
+    [-187, -32],
+    [187, 32],
   ].forEach(([bx, bz]) => push('barrier', bx, bz, 0));
 
   // 9. Abandoned Vehicles & Burning Wreck Pile-Ups
@@ -547,11 +694,15 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('wreck_pile', -24, -48, 0.15);
   push('wreck_pile', 24, 48, -0.2);
   push('wreck_pile', -96, -24, 0.25);
+  push('wreck_pile', 187, -26, 0.18);
+  push('wreck_pile', -187, 68, -0.22);
 
   push('school_bus', -3.9, -11.5, 0.12);
   push('school_bus', 24, -48, Math.PI / 2);
   push('school_bus', -72, 48, Math.PI / 2);
   push('school_bus', 72, -96, Math.PI / 2);
+  push('school_bus', -164, -187, Math.PI / 2);
+  push('school_bus', 187, 118, 0.08);
 
   push('car_red', 4.1, -13.5, Math.PI / 2 - 0.16);
   push('car_red', -3.5, 32, Math.PI);
@@ -572,10 +723,17 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('car_blue', 116, 2.5, -Math.PI / 2);
   push('car_yellow', 2.8, -116, 0.06);
   push('car_silver', -2.8, 116, Math.PI);
+  push('car_red', -168, -2.5, Math.PI / 2);
+  push('car_police', 187, -74, 0.1);
+  push('car_yellow', 2.8, -210, 0.08);
+  push('car_blue', -2.8, 210, Math.PI);
+  push('car_silver', 212, 3.0, -Math.PI / 2);
   push('van_white', -3.2, -62, 0);
   push('van_white', -48.5, 16, Math.PI);
   push('van_white', 36, -24, Math.PI / 2);
   push('van_white', 96, -64, 0.12);
+  push('van_white', -187, -118, 0.15);
+  push('van_white', 120, 187, Math.PI / 2);
 
   // 10. Fire Barrels, Trees & Bushes
   push('fire_barrel', -5.4, 3.8, 0);
@@ -588,6 +746,10 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   push('fire_barrel', 5.8, 92, 0);
   push('fire_barrel', -92, -43, 0);
   push('fire_barrel', 92, 43, 0);
+  push('fire_barrel', 182, -43, 0);
+  push('fire_barrel', -182, 43, 0);
+  push('fire_barrel', -43, -182, 0);
+  push('fire_barrel', 43, 182, 0);
 
   [
     [-8, -22],
@@ -604,6 +766,8 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [56, -32],
     [-103, 18],
     [103, -18],
+    [-194, -22],
+    [194, 22],
   ].forEach(([bx, bz]) => push('bush', bx, bz, 0));
 
   [
@@ -620,40 +784,41 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [40, -8, 'tree_pine'],
     [-56, -40, 'tree_oak'],
     [56, 40, 'tree_oak'],
-    [-150, -148, 'tree_pine'],
-    [150, -148, 'tree_oak'],
-    [-150, 148, 'tree_oak'],
-    [150, 148, 'tree_pine'],
-    [-50, -152, 'tree_dead'],
-    [50, 152, 'tree_pine'],
-    [-4, -152, 'tree_oak'],
-    [50, -152, 'tree_pine'],
-    [-152, 0, 'tree_oak'],
-    [152, 0, 'tree_pine'],
-    [-152, -72, 'tree_dead'],
-    [152, 72, 'tree_oak'],
+    [-242, -242, 'tree_pine'],
+    [242, -242, 'tree_oak'],
+    [-242, 242, 'tree_oak'],
+    [242, 242, 'tree_pine'],
+    [-50, -244, 'tree_dead'],
+    [50, 244, 'tree_pine'],
+    [-4, -244, 'tree_oak'],
+    [50, -244, 'tree_pine'],
+    [-244, 0, 'tree_oak'],
+    [244, 0, 'tree_pine'],
+    [-244, -120, 'tree_dead'],
+    [244, 120, 'tree_oak'],
   ].forEach(([tx, tz, kind]) => push(kind as MapItemType, tx as number, tz as number, 0));
 
-  // 11. Outskirts Highway Approaches, Military Checkpoints, Quarantine Zone, Forest Cabins, Campfires & Explosive Barrels
-  // Four outer highway approaches + military checkpoints
-  push('asphalt_rect', 0, -166, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', 0, 166, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', -166, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('asphalt_rect', 166, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('military_checkpoint', 0, -165, 0);
-  push('military_checkpoint', 0, 165, Math.PI);
-  push('military_checkpoint', -165, 0, Math.PI / 2);
-  push('military_checkpoint', 165, 0, -Math.PI / 2);
+  // 11. Outskirts Highway Approaches, Military Checkpoints, Quarantine Zone, Forest Cabins & Watchtowers
+  push('asphalt_rect', 0, -267, 0, { w: 12, d: 28, variant: 1 });
+  push('asphalt_rect', 0, 267, 0, { w: 12, d: 28, variant: 1 });
+  push('asphalt_rect', -267, 0, 0, { w: 28, d: 12, variant: 2 });
+  push('asphalt_rect', 267, 0, 0, { w: 28, d: 12, variant: 2 });
+  push('military_checkpoint', 0, -265, 0);
+  push('military_checkpoint', 0, 265, Math.PI);
+  push('military_checkpoint', -265, 0, Math.PI / 2);
+  push('military_checkpoint', 265, 0, -Math.PI / 2);
 
   // Biohazard Quarantine Compound (East Outskirts)
-  push('quarantine_zone', 170, -72, -Math.PI / 2);
+  push('quarantine_zone', 286, -96, -Math.PI / 2);
 
-  // 4 Survivor Cabins + Dense Outskirts Pine/Oak Forests
+  // 6 Survivor Cabins in Expanded Undulating Forest Clearings
   const forestClusters = [
-    { cx: -170, cz: -126, rot: 0.3 },
-    { cx: -170, cz: 126, rot: 2.7 },
-    { cx: 170, cz: -126, rot: -0.4 },
-    { cx: 170, cz: 126, rot: -2.6 },
+    { cx: -312, cz: -210, rot: 0.3 },
+    { cx: -308, cz: 224, rot: 2.7 },
+    { cx: 304, cz: -218, rot: -0.4 },
+    { cx: 294, cz: 212, rot: -2.6 },
+    { cx: -148, cz: -310, rot: 0.15 },
+    { cx: 156, cz: 314, rot: 3.0 },
   ];
   forestClusters.forEach(({ cx, cz, rot }) => {
     push('cabin_forest', cx, cz, rot);
@@ -672,17 +837,130 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     });
   });
 
-  // Extra perimeter forest treeline framing North & South borders
-  for (let fx = -168; fx <= 168; fx += 24) {
-    if (Math.abs(fx) < 18) continue;
-    push(fx % 48 === 0 ? 'tree_oak' : 'tree_pine', fx, -172, 0);
-    push(fx % 48 === 0 ? 'tree_pine' : 'tree_oak', fx, 172, 0);
+  // 6 Forest Watchtowers (Postos de Vigia Florestal) overlooking ridges, valleys & creeks
+  const rangerPosts: Array<[number, number, number]> = [
+    [-298, -424, 0.35],
+    [242, -432, -0.45],
+    [428, -98, -Math.PI / 2],
+    [-432, 146, Math.PI / 2 + 0.25],
+    [268, 344, -2.4],
+    [-248, -286, 0.6],
+  ];
+  rangerPosts.forEach(([rx, rz, rrot]) => {
+    push('ranger_post', rx, rz, rrot);
+    push('campfire', rx + (rx < 0 ? 6.5 : -6.5), rz + 4.5, 0);
+  });
+
+  // Forest Campsites in scenic clearings & creek overlooks
+  const forestCampsites: Array<[number, number, number]> = [
+    [-112, -318, 0.4],
+    [128, -326, -0.7],
+    [-330, -310, 1.1],
+    [326, -324, -1.3],
+    [328, -110, -1.6],
+    [322, 118, 2.2],
+    [-326, -92, 0.8],
+    [-322, 118, -0.5],
+    [-148, 336, 0.2],
+    [164, 342, -0.9],
+  ];
+  forestCampsites.forEach(([cx, cz, crot]) => {
+    push('campsite_forest', cx, cz, crot);
+  });
+
+  // Trail Signposts at major forest paths & bridge approaches
+  const trailSigns: Array<[number, number, number]> = [
+    [5.5, -278, 0.25],
+    [-204, -282, -0.2],
+    [204, -282, 0.3],
+    [282, -6, 1.45],
+    [-282, 6, -1.5],
+    [6, 282, 3.05],
+    [-294, -168, 0.8],
+    [304, -176, -1.1],
+    [306, 174, -2.1],
+    [-312, 186, 2.4],
+  ];
+  trailSigns.forEach(([sx, sz, srot]) => {
+    push('trail_sign', sx, sz, srot);
+  });
+
+  // Abandoned vehicles bogged down along forest trails & clearings
+  const forestWrecks: Array<[MapItemType, number, number, number]> = [
+    ['car_red', -198, -304, 0.65],
+    ['van_white', 216, -296, -0.5],
+    ['car_silver', 298, -12, 1.38],
+    ['car_blue', -296, 14, -1.42],
+    ['car_red', 14, 312, 2.85],
+    ['van_white', 318, -264, -0.8],
+  ];
+  forestWrecks.forEach(([wt, wx, wz, wrot]) => {
+    push(wt, wx, wz, wrot);
+  });
+
+  // Vast Dense Redwood Sequoia Forest (tripled undulating forest out to ±486, tighter 13m spacing)
+  for (let gx = -480; gx <= 480; gx += 13) {
+    for (let gz = -480; gz <= 480; gz += 13) {
+      const inCity = Math.abs(gx) < 262 && Math.abs(gz) < 262;
+      const inApproachRoad =
+        (Math.abs(gx) < 15 && Math.abs(gz) < 292) ||
+        (Math.abs(gz) < 15 && Math.abs(gx) < 292);
+      const nearPoi =
+        forestClusters.some((c) => Math.hypot(gx - c.cx, gz - c.cz) < 15) ||
+        rangerPosts.some(([rx, rz]) => Math.hypot(gx - rx, gz - rz) < 14) ||
+        forestCampsites.some(([cx, cz]) => Math.hypot(gx - cx, gz - cz) < 10) ||
+        forestWrecks.some(([, wx, wz]) => Math.hypot(gx - wx, gz - wz) < 8) ||
+        Math.hypot(gx - 286, gz + 96) < 20;
+      if (inCity || inApproachRoad || nearPoi) continue;
+
+      const jx = gx + (hashPos(gx, gz) - 0.5) * 9.5;
+      const jz = gz + (hashPos(gz + 17, gx) - 0.5) * 9.5;
+      if (Math.abs(jx) > 486 || Math.abs(jz) > 486) continue;
+      if (isNearForestCreek(jx, jz, 10.2)) continue;
+
+      const r = hashPos(jx * 1.3, jz * 0.9);
+      const deepWoods = jz < -266 || Math.abs(jx) > 282;
+      if (deepWoods) {
+        if (r < 0.34) push('tree_sequoia', Math.round(jx), Math.round(jz), 0);
+        else if (r < 0.56) push('tree_pine', Math.round(jx), Math.round(jz), 0);
+        else if (r < 0.67) push('tree_oak', Math.round(jx), Math.round(jz), 0);
+        else if (r < 0.77) push('tall_grass', Math.round(jx), Math.round(jz), 0);
+        else if (r < 0.85) push('bush', Math.round(jx), Math.round(jz), 0);
+        else if (r < 0.91) push('tree_stump', Math.round(jx), Math.round(jz), r * Math.PI);
+        else if (r < 0.96) push('boulder', Math.round(jx), Math.round(jz), r * Math.PI);
+        else push('fallen_log', Math.round(jx), Math.round(jz), r * Math.PI);
+      } else if (r < 0.48) {
+        push(r < 0.19 ? 'tree_sequoia' : r < 0.35 ? 'tree_pine' : 'tree_oak', Math.round(jx), Math.round(jz), 0);
+      } else if (r < 0.72) {
+        push('tall_grass', Math.round(jx), Math.round(jz), 0);
+      } else if (r < 0.83) {
+        push('bush', Math.round(jx), Math.round(jz), 0);
+      } else if (r < 0.90) {
+        push('tree_stump', Math.round(jx), Math.round(jz), r * Math.PI);
+      } else if (r < 0.95) {
+        push('boulder', Math.round(jx), Math.round(jz), r * Math.PI);
+      } else {
+        push('fallen_log', Math.round(jx), Math.round(jz), r * Math.PI);
+      }
+    }
   }
 
+  // Extra dense tall grass glades & understory ferns across clearings and hills
+  [
+    [-190, -296], [-86, -298], [72, -294], [186, -298], [-318, -292], [-418, -320],
+    [282, -310], [412, -228], [418, -36], [308, 64], [-318, 36], [-424, -76],
+    [-212, 314], [96, 338], [348, 286], [-392, 344], [-140, -370], [120, -395],
+    [-410, -210], [405, 195], [-260, 385], [220, 395],
+  ].forEach(([tx, tz]) => {
+    if (!isNearForestCreek(tx, tz, 7.5)) {
+      push('tall_grass', tx, tz, 0);
+    }
+  });
+
   // Safehouse Rest Campfires in city shelters
-  push('campfire', -24.5, 19, 0); // Watchtower courtyard
-  push('campfire', -64, 78, 0); // Urban Park
-  push('campfire', 18, 103, 0); // South Military Camp
+  push('campfire', -24.5, 19, 0);
+  push('campfire', -64, 78, 0);
+  push('campfire', 18, 103, 0);
 
   // Strategic Explosive Red Barrels near zombie choke points, checkpoints & fuel stations
   [
@@ -690,11 +968,11 @@ export function getDefaultCityItems(): PlacedMapItem[] {
     [14, -4.5],
     [-31, 67],
     [45, -18],
-    [157, -72],
-    [3.5, -158],
-    [-3.5, 158],
-    [-158, 3.5],
-    [158, -3.5],
+    [272, -96],
+    [3.5, -256],
+    [-3.5, 256],
+    [-256, 3.5],
+    [256, -3.5],
     [-64, 38],
   ].forEach(([bx, bz]) => push('explosive_barrel', bx, bz, 0));
 
@@ -721,8 +999,10 @@ export function generateRandomCityItems(): PlacedMapItem[] {
   push('plaza_central', 0, 0, 0);
   push('fire_barrel', -7.2, -2.5, 0);
 
-  // 2. Seamless Connected 7x7 Road Grid (6x6 Blocks)
+  // 2. Seamless Connected 11x11 Road Grid (10x10 Blocks, ±253)
   const xBands: Array<[number, number]> = [
+    [-237, -228],
+    [-191.5, -182.5],
     [-146, -137],
     [-100.5, -91.5],
     [-53, -43],
@@ -730,8 +1010,12 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [43, 53],
     [91.5, 100.5],
     [137, 146],
+    [182.5, 191.5],
+    [228, 237],
   ];
   const zBands: Array<[number, number]> = [
+    [-237, -228],
+    [-191.5, -182.5],
     [-146, -137],
     [-100.5, -91.5],
     [-53, -43],
@@ -739,16 +1023,22 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [43, 53],
     [91.5, 100.5],
     [137, 146],
+    [182.5, 191.5],
+    [228, 237],
   ];
   const intervals: Array<[number, number]> = [
-    [-160, -146],
+    [-253, -237],
+    [-228, -191.5],
+    [-182.5, -146],
     [-137, -100.5],
     [-91.5, -53],
     [-43, -6],
     [6, 43],
     [53, 91.5],
     [100.5, 137],
-    [146, 160],
+    [146, 182.5],
+    [191.5, 228],
+    [237, 253],
   ];
 
   xBands.forEach(([x0, x1]) => {
@@ -763,22 +1053,22 @@ export function generateRandomCityItems(): PlacedMapItem[] {
 
   xBands.forEach(([x0, x1], xi) => {
     intervals.forEach(([z0, z1], zi) => {
-      if ((xi === 0 || xi === 6) && (zi === 0 || zi === 7)) return;
+      if ((xi === 0 || xi === 10) && (zi === 0 || zi === 11)) return;
       push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
         w: x1 - x0,
         d: z1 - z0,
-        variant: xi >= 1 && xi <= 5 ? 1 : 0,
+        variant: xi >= 1 && xi <= 9 ? 1 : 0,
       });
     });
   });
 
   zBands.forEach(([z0, z1], zi) => {
     intervals.forEach(([x0, x1], xi) => {
-      if ((zi === 0 || zi === 6) && (xi === 0 || xi === 7)) return;
+      if ((zi === 0 || zi === 10) && (xi === 0 || xi === 11)) return;
       push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
         w: x1 - x0,
         d: z1 - z0,
-        variant: zi >= 1 && zi <= 5 ? 2 : 0,
+        variant: zi >= 1 && zi <= 9 ? 2 : 0,
       });
     });
   });
@@ -795,6 +1085,8 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [41.5, 0, Math.PI / 2, 10, 2.4],
     [0, -90, 0, 10, 2.4],
     [0, 90, 0, 10, 2.4],
+    [0, -181, 0, 10, 2.4],
+    [0, 181, 0, 10, 2.4],
   ].forEach(([cx, cz, r, w, d]) => push('crosswalk', cx, cz, r, { w, d }));
 
   // Traffic lights & signs at intersections
@@ -803,29 +1095,35 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [6.6, 6.6, Math.PI],
     [-6.6, -42.5, 0],
     [6.6, 42.5, Math.PI],
+    [-6.6, -181, 0],
+    [6.6, 181, Math.PI],
   ].forEach(([tx, tz, rot]) => push('traffic_light', tx, tz, rot));
   push('sign_stop', -6.8, -13.8, 0);
   push('sign_stop', 6.8, 13.8, Math.PI);
   push('sign_warning', 6.8, -42.5, 0);
   push('sign_warning', -6.8, 42.5, Math.PI);
-  push('sign_highway', 6.2, pick([-42.5, 42.5]), 0);
+  push('sign_highway', 6.2, pick([-42.5, 42.5, -181]), 0);
 
   // Overpass & Ferris Wheel
   if (Math.random() > 0.15) {
-    const ovPos = pick([-72, 72]);
+    const ovPos = pick([-72, 72, -187, 187]);
     push('overpass', 0, ovPos, Math.random() > 0.5 ? 0 : Math.PI / 2);
   }
-  const fwSpot = pick([[-72, -153], [72, -153], [-72, 153], [72, 153]]);
+  const fwSpot = pick([[-72, -244], [72, -244], [-72, 244], [72, 244]]);
   push('ferris_wheel', fwSpot[0], fwSpot[1], 0);
 
-  // 3. Build 36 City Blocks with randomized district assignments
+  // 3. Build 100 City Blocks (10x10) with randomized district assignments
   const blockRanges: Array<[number, number]> = [
+    [-228, -191.5],
+    [-182.5, -146],
     [-137, -100.5],
     [-91.5, -53],
     [-43, -6],
     [6, 43],
     [53, 91.5],
     [100.5, 137],
+    [146, 182.5],
+    [191.5, 228],
   ];
 
   type BlockRole = 'hospital' | 'police' | 'market' | 'church' | 'park' | 'downtown' | 'residential' | 'ruins' | 'gas' | 'military' | 'construction';
@@ -839,7 +1137,7 @@ export function generateRandomCityItems(): PlacedMapItem[] {
 
   const innerIndices = allBlocks
     .map((b, i) => ({ b, i }))
-    .filter(({ b }) => (b.xi === 2 || b.xi === 3) && (b.zi === 2 || b.zi === 3))
+    .filter(({ b }) => (b.xi === 4 || b.xi === 5) && (b.zi === 4 || b.zi === 5))
     .map(({ i }) => i);
   for (let i = innerIndices.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -856,17 +1154,15 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     const j = Math.floor(Math.random() * (i + 1));
     [outerIndices[i], outerIndices[j]] = [outerIndices[j], outerIndices[i]];
   }
-  allBlocks[outerIndices[0]].role = 'gas';
-  allBlocks[outerIndices[1]].role = 'military';
-  allBlocks[outerIndices[2]].role = 'construction';
-  allBlocks[outerIndices[3]].role = 'park';
-  allBlocks[outerIndices[4]].role = 'hospital';
-  allBlocks[outerIndices[5]].role = 'market';
-  allBlocks[outerIndices[6]].role = 'police';
-  allBlocks[outerIndices[7]].role = 'gas';
-  allBlocks[outerIndices[8]].role = 'park';
+  const specialRoles: BlockRole[] = [
+    'gas', 'military', 'construction', 'park', 'hospital', 'market', 'police', 'gas', 'park',
+    'hospital', 'police', 'military', 'market', 'construction', 'park', 'church', 'gas',
+  ];
+  specialRoles.forEach((role, idx) => {
+    if (idx < outerIndices.length) allBlocks[outerIndices[idx]].role = role;
+  });
 
-  outerIndices.slice(9).forEach((idx) => {
+  outerIndices.slice(specialRoles.length).forEach((idx) => {
     allBlocks[idx].role = pick(['downtown', 'downtown', 'residential', 'residential', 'ruins', 'church']);
   });
 
@@ -875,7 +1171,7 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     const cz = (blk.zMin + blk.zMax) / 2;
     const w = blk.xMax - blk.xMin;
     const d = blk.zMax - blk.zMin;
-    const isInner = blk.xi >= 1 && blk.xi <= 4 && blk.zi >= 1 && blk.zi <= 4;
+    const isInner = blk.xi >= 3 && blk.xi <= 6 && blk.zi >= 3 && blk.zi <= 6;
 
     if (blk.role !== 'park') {
       push('sidewalk_rect', cx, cz, 0, { w, d, variant: isInner ? 1 : 0 });
@@ -963,18 +1259,18 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     }
   });
 
-  // Outer Perimeter Belt Sidewalks at ±154
+  // Outer Perimeter Belt Sidewalks at ±245
   blockRanges.forEach(([xMin, xMax]) => {
-    push('sidewalk_rect', (xMin + xMax) / 2, -154, 0, { w: xMax - xMin, d: 16, variant: 0 });
-    push('sidewalk_rect', (xMin + xMax) / 2, 154, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, -245, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, 245, 0, { w: xMax - xMin, d: 16, variant: 0 });
   });
   blockRanges.forEach(([zMin, zMax]) => {
-    push('sidewalk_rect', -154, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
-    push('sidewalk_rect', 154, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', -245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', 245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
   });
 
   // 4. Abandoned Vehicles, Wrecks, Heli Crash, Bus Stops & Sandbag Barricades
-  const heliSpot = pick([[-48, -72], [48, 72], [-72, 48], [96, -96]]);
+  const heliSpot = pick([[-48, -72], [48, 72], [-72, 48], [96, -96], [187, -96]]);
   push('crashed_heli', heliSpot[0], heliSpot[1], rand(-0.7, 0.7));
 
   [
@@ -982,6 +1278,8 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [48, -16, Math.PI / 2 - 0.15],
     [-26, -48, 0.15],
     [96, 24, 0.1],
+    [-187, 36, -0.2],
+    [187, -36, 0.18],
   ].forEach(([wx, wz, wr]) => push('wreck_pile', wx, wz, wr));
 
   [
@@ -1004,10 +1302,10 @@ export function generateRandomCityItems(): PlacedMapItem[] {
   ].forEach(([sx, sz, sr]) => push('sandbag_wall', sx, sz, sr));
 
   const vehiclePool: MapItemType[] = ['car_red', 'car_yellow', 'car_blue', 'car_silver', 'car_police', 'van_white', 'school_bus'];
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 40; i++) {
     const onNS = Math.random() > 0.5;
-    const roadCenter = pick([-96, -48, 0, 48, 96]);
-    const posAlong = pick([-120, -84, -62, -34, -22, 20, 34, 62, 74, 120]);
+    const roadCenter = pick([-187, -141.5, -96, -48, 0, 48, 96, 141.5, 187]);
+    const posAlong = pick([-210, -165, -120, -84, -62, -34, -22, 20, 34, 62, 74, 120, 165, 210]);
     const laneOffset = rand(-3.5, 3.5);
     const vx = onNS ? roadCenter + laneOffset : posAlong;
     const vz = onNS ? posAlong : roadCenter + laneOffset;
@@ -1017,14 +1315,14 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     push(vType, Math.round(vx * 2) / 2, Math.round(vz * 2) / 2, vRot);
   }
 
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 16; i++) {
     const onNS = Math.random() > 0.5;
-    const rc = pick([-96, -48, 0, 48, 96]);
-    const al = pick([-84, -36, -28, 28, 36, 84]);
+    const rc = pick([-187, -96, -48, 0, 48, 96, 187]);
+    const al = pick([-164, -84, -36, -28, 28, 36, 84, 164]);
     push('barrier', onNS ? rc + rand(-2.5, 2.5) : al, onNS ? al : rc + rand(-2.5, 2.5), onNS ? 0 : Math.PI / 2);
   }
 
-  // 5. Outer Perimeter Trees & Manholes
+  // 5. Outer Expanded Redwood Forest, Ranger Watchtowers & Manholes
   [
     [2.5, -24],
     [-2.5, 24],
@@ -1032,37 +1330,72 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     [-24, -2.5],
   ].forEach(([mx, mz]) => push('manhole', mx, mz, 0));
 
-  for (let i = 0; i < 24; i++) {
-    const edge = Math.floor(Math.random() * 4);
-    const along = rand(-172, 172);
-    const depth = rand(158, 178);
-    const tx = edge === 0 ? along : edge === 1 ? along : edge === 2 ? -depth : depth;
-    const tz = edge === 0 ? -depth : edge === 1 ? depth : along;
-    if (Math.abs(tx) < 16 || Math.abs(tz) < 16) continue;
-    push(pick(['tree_oak', 'tree_pine', 'tree_dead']), Math.round(tx), Math.round(tz), 0);
-  }
-
   // Outskirts highway approaches, military checkpoints, quarantine zone & forest cabins
-  push('asphalt_rect', 0, -166, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', 0, 166, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', -166, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('asphalt_rect', 166, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('military_checkpoint', 0, -165, 0);
-  push('military_checkpoint', 0, 165, Math.PI);
-  push('military_checkpoint', -165, 0, Math.PI / 2);
-  push('military_checkpoint', 165, 0, -Math.PI / 2);
-  push('quarantine_zone', 170, -72, -Math.PI / 2);
+  push('asphalt_rect', 0, -267, 0, { w: 12, d: 28, variant: 1 });
+  push('asphalt_rect', 0, 267, 0, { w: 12, d: 28, variant: 1 });
+  push('asphalt_rect', -267, 0, 0, { w: 28, d: 12, variant: 2 });
+  push('asphalt_rect', 267, 0, 0, { w: 28, d: 12, variant: 2 });
+  push('military_checkpoint', 0, -265, 0);
+  push('military_checkpoint', 0, 265, Math.PI);
+  push('military_checkpoint', -265, 0, Math.PI / 2);
+  push('military_checkpoint', 265, 0, -Math.PI / 2);
+  push('quarantine_zone', 286, -96, -Math.PI / 2);
   [
-    [-170, -126, 0.3],
-    [-170, 126, 2.7],
-    [170, 126, -2.6],
+    [-312, -210, 0.3],
+    [-308, 224, 2.7],
+    [304, -218, -0.4],
+    [294, 212, -2.6],
+    [-148, -310, 0.15],
   ].forEach(([cx, cz, rot]) => {
     push('cabin_forest', cx, cz, rot);
     push('campfire', cx + (cx < 0 ? 7 : -7), cz, 0);
   });
+  [
+    [-298, -424, 0.35],
+    [242, -432, -0.45],
+    [428, -98, -Math.PI / 2],
+    [-432, 146, Math.PI / 2 + 0.25],
+    [268, 344, -2.4],
+  ].forEach(([rx, rz, rot]) => {
+    push('ranger_post', rx, rz, rot);
+    push('campfire', rx + (rx < 0 ? 6.5 : -6.5), rz + 4.5, 0);
+  });
+
+  [
+    [-124, -320, 0.5],
+    [320, -112, -1.4],
+    [-324, 120, 0.9],
+    [156, 344, -0.7],
+  ].forEach(([cx, cz, crot]) => push('campsite_forest', cx, cz, crot));
+
+  for (let gx = -480; gx <= 480; gx += 15) {
+    for (let gz = -480; gz <= 480; gz += 15) {
+      if (Math.abs(gx) < 262 && Math.abs(gz) < 262) continue;
+      if (Math.abs(gx) < 15 && Math.abs(gz) < 292) continue;
+      if (Math.abs(gz) < 15 && Math.abs(gx) < 292) continue;
+      const tx = Math.round(gx + rand(-5, 5));
+      const tz = Math.round(gz + rand(-5, 5));
+      if (Math.abs(tx) > 486 || Math.abs(tz) > 486) continue;
+      if (isNearForestCreek(tx, tz, 10.5)) continue;
+      if (Math.hypot(tx - 286, tz + 96) < 20) continue;
+      const kind = pick<MapItemType>([
+        'tree_sequoia',
+        'tree_sequoia',
+        'tree_pine',
+        'tree_oak',
+        'tall_grass',
+        'bush',
+        'tree_stump',
+        'boulder',
+        'fallen_log',
+      ]);
+      push(kind, tx, tz, rand(0, Math.PI));
+    }
+  }
+
   push('campfire', -18, 22, 0);
-  for (let i = 0; i < 8; i++) {
-    push('explosive_barrel', pick([-4.5, 14, -46, 46, -94, 94]), pick([-32, 32, -62, 62]), 0);
+  for (let i = 0; i < 12; i++) {
+    push('explosive_barrel', pick([-4.5, 14, -46, 46, -94, 94, -185, 185]), pick([-164, -62, -32, 32, 62, 164]), 0);
   }
 
   return items;
@@ -1095,6 +1428,8 @@ export function buildPostApocalypticWorld(
   let interactSeq = 1;
   let barrelSeq = 1;
   let currentBuildingIdx: number | undefined = undefined;
+  const flatPads = extractFlatPads(items);
+  const terrainY = (x: number, z: number): number => getTerrainHeight(x, z, flatPads);
 
   // Detect connected N-S aligned metro stations (x within 1.5m) so their stairwells open cleanly into a subterranean tunnel
   const metroItems = items.filter((it) => it.type === 'metro_entrance');
@@ -1121,9 +1456,8 @@ export function buildPostApocalypticWorld(
     );
   });
 
-  const CHUNK_SIZE = 85;
-  const shadowChunkBatches = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
-  const noShadowChunkBatches = new Map<string, { mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
+  const shadowChunkBatches = new Map<string, { chunkKey: string; mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
+  const noShadowChunkBatches = new Map<string, { chunkKey: string; mat: THREE.Material; geos: THREE.BufferGeometry[] }>();
   const _chunkCenter = new THREE.Vector3();
 
   const tileScaleMap = new Map<THREE.Material, number>([
@@ -1154,16 +1488,20 @@ export function buildPostApocalypticWorld(
     [Materials.wood, 1.6],
     [Materials.darkWood, 1.6],
     [Materials.log, 1.8],
+    [Materials.sequoiaBark, 2.2],
     [Materials.whiteConcrete, 2.5],
     [Materials.beigeConcrete, 2.5],
     [Materials.grimeConcrete, 2.5],
     [Materials.moss, 2.0],
+    [Materials.riverBed, 2.2],
+    [Materials.forestDirt, 2.4],
     [Materials.flowerGrass, 1.6],
     [Materials.roof, 1.6],
     [Materials.slateRoof, 1.8],
     [Materials.dirt, 2.0],
     [Materials.leaves, 2.0],
     [Materials.pineLeaves, 2.0],
+    [Materials.sequoiaLeaves, 2.4],
     [Materials.oliveCanvas, 1.8],
     [Materials.quarantineFabric, 1.8],
     [Materials.steelSafe, 1.0],
@@ -1221,11 +1559,11 @@ export function buildPostApocalypticWorld(
     let chunkKey = '0,0';
     if (geo.boundingBox) {
       geo.boundingBox.getCenter(_chunkCenter);
-      if (Math.abs(_chunkCenter.x) > 196 || Math.abs(_chunkCenter.z) > 196) {
+      if (Math.abs(_chunkCenter.x) > 515 || Math.abs(_chunkCenter.z) > 515) {
         chunkKey = 'sky';
       } else {
-        const cx = Math.max(-3, Math.min(3, Math.round(_chunkCenter.x / CHUNK_SIZE)));
-        const cz = Math.max(-3, Math.min(3, Math.round(_chunkCenter.z / CHUNK_SIZE)));
+        const cx = Math.max(-CHUNK_GRID_HALF, Math.min(CHUNK_GRID_HALF, Math.round(_chunkCenter.x / TERRAIN_CHUNK_SIZE)));
+        const cz = Math.max(-CHUNK_GRID_HALF, Math.min(CHUNK_GRID_HALF, Math.round(_chunkCenter.z / TERRAIN_CHUNK_SIZE)));
         chunkKey = `${cx},${cz}`;
       }
     }
@@ -1233,7 +1571,7 @@ export function buildPostApocalypticWorld(
     const key = `${chunkKey}|${material.id}`;
     let entry = map.get(key);
     if (!entry) {
-      entry = { mat: material, geos: [] };
+      entry = { chunkKey, mat: material, geos: [] };
       map.set(key, entry);
     }
     entry.geos.push(geo);
@@ -1308,10 +1646,32 @@ export function buildPostApocalypticWorld(
     pushGeo(geo, Materials.asphalt, false);
   }
 
-  const weedMatrices: THREE.Matrix4[] = [];
-  const weedColors: THREE.Color[] = [];
-  const rubbleMatrices: THREE.Matrix4[] = [];
-  const rubbleColors: THREE.Color[] = [];
+  type InstanceChunkBucket = { cx: number; cz: number; matrices: THREE.Matrix4[]; colors: THREE.Color[] };
+  const FOLIAGE_CHUNK_SIZE = 96;
+  const weedBuckets = new Map<string, InstanceChunkBucket>();
+  const tallGrassBuckets = new Map<string, InstanceChunkBucket>();
+  const fernBuckets = new Map<string, InstanceChunkBucket>();
+  const mushroomBuckets = new Map<string, InstanceChunkBucket>();
+  const cattailBuckets = new Map<string, InstanceChunkBucket>();
+  const rubbleBuckets = new Map<string, InstanceChunkBucket>();
+  const pushInstanceBucket = (
+    map: Map<string, InstanceChunkBucket>,
+    mat: THREE.Matrix4,
+    col: THREE.Color,
+    x: number,
+    z: number
+  ) => {
+    const cx = Math.round(x / FOLIAGE_CHUNK_SIZE);
+    const cz = Math.round(z / FOLIAGE_CHUNK_SIZE);
+    const key = `${cx},${cz}`;
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { cx, cz, matrices: [], colors: [] };
+      map.set(key, bucket);
+    }
+    bucket.matrices.push(mat);
+    bucket.colors.push(col);
+  };
   const dummy = new THREE.Object3D();
 
   function addBlock(
@@ -1384,7 +1744,7 @@ export function buildPostApocalypticWorld(
     pushGeo(geo, material, false);
   }
 
-  function createLocal(cx: number, cz: number, rotY: number) {
+  function createLocal(cx: number, cz: number, rotY: number, yBase = 0) {
     const cos = Math.cos(rotY);
     const sin = Math.sin(rotY);
     const toWorld = (lx: number, lz: number): [number, number] => [
@@ -1406,11 +1766,11 @@ export function buildPostApocalypticWorld(
       rz = 0
     ) => {
       const [wx, wz] = toWorld(lx, lz);
-      addBlock(wx, ly, wz, w, h, d, mat, solid, castShadow, true, rx, rotY + ry, rz);
+      addBlock(wx, yBase + ly, wz, w, h, d, mat, solid, castShadow, true, rx, rotY + ry, rz);
     };
     const decal = (lx: number, ly: number, lz: number, w: number, h: number, mat: THREE.Material, localRotY = 0) => {
       const [wx, wz] = toWorld(lx, lz);
-      addDecalPlane(wx, ly, wz, w, h, mat, rotY + localRotY);
+      addDecalPlane(wx, yBase + ly, wz, w, h, mat, rotY + localRotY);
     };
     const pushMinimap = (w: number, d: number, kind: MinimapBuilding['kind'], label?: string) => {
       const ac = Math.abs(cos);
@@ -1808,19 +2168,22 @@ export function buildPostApocalypticWorld(
     });
   }
 
-  function addWeedCluster(cx: number, cz: number, count = 10, radius = 2.0, baseY = 0): void {
+  function addWeedCluster(cx: number, cz: number, count = 10, radius = 2.0, baseY?: number): void {
     const palette = [0x86ad4c, 0x739c3d, 0x99bd57, 0x8ea644, 0xa8c456];
     for (let i = 0; i < count; i++) {
       const ang = (i * 1.9 + cx * 0.3 + cz * 0.17) % (Math.PI * 2);
       const dist = ((i * 0.37) % 1) * radius;
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      const gy = baseY !== undefined ? baseY : terrainY(px, pz);
+      if (gy < CREEK_WATER_Y + 0.05 && Math.max(Math.abs(px), Math.abs(pz)) > CITY_HALF_SIZE) continue;
       const scaleY = 0.72 + ((i * 0.29) % 0.65);
       const scaleXZ = 0.8 + ((i * 0.23) % 0.5);
-      dummy.position.set(cx + Math.cos(ang) * dist, baseY + (0.76 * scaleY) / 2 - 0.04, cz + Math.sin(ang) * dist);
+      dummy.position.set(px, gy + (0.76 * scaleY) / 2 - 0.04, pz);
       dummy.rotation.set(0.05 * Math.sin(i), i * 0.85, 0.05 * Math.cos(i));
       dummy.scale.set(scaleXZ, scaleY, scaleXZ);
       dummy.updateMatrix();
-      weedMatrices.push(dummy.matrix.clone());
-      weedColors.push(new THREE.Color(palette[i % palette.length]));
+      pushInstanceBucket(weedBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
     }
   }
 
@@ -1832,12 +2195,13 @@ export function buildPostApocalypticWorld(
       const sx = (0.3 + ((i * 0.17) % 0.35)) * scale;
       const sy = (0.14 + ((i * 0.11) % 0.24)) * scale;
       const sz = (0.3 + ((i * 0.23) % 0.35)) * scale;
-      dummy.position.set(cx + Math.cos(ang) * dist, baseY + sy / 2, cz + Math.sin(ang) * dist);
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      dummy.position.set(px, baseY + sy / 2, pz);
       dummy.rotation.set(0.1 * Math.sin(i), i * 1.1, 0.1 * Math.cos(i));
       dummy.scale.set(sx, sy, sz);
       dummy.updateMatrix();
-      rubbleMatrices.push(dummy.matrix.clone());
-      rubbleColors.push(new THREE.Color(palette[i % palette.length]));
+      pushInstanceBucket(rubbleBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
     }
   }
 
@@ -1846,10 +2210,11 @@ export function buildPostApocalypticWorld(
     addWeedCluster(cx, cz, Math.round(9 * scale), 1.7 * scale, baseY + 0.08);
   }
 
-  function addBush(cx: number, cz: number, flowering = false, baseY = 0.06): void {
+  function addBush(cx: number, cz: number, flowering = false, baseY?: number): void {
+    const gy = baseY !== undefined ? baseY : (Math.max(Math.abs(cx), Math.abs(cz)) > CITY_HALF_SIZE ? terrainY(cx, cz) - 0.1 : 0.06);
     const mat = flowering ? Materials.flowerGrass : Materials.leaves;
-    addBlock(cx, baseY + 0.55, cz, 1.35, 1.1, 1.35, mat, false, true);
-    addBlock(cx + 0.35, baseY + 0.9, cz - 0.2, 0.75, 0.55, 0.75, mat, false, true);
+    addBlock(cx, gy + 0.55, cz, 1.35, 1.1, 1.35, mat, false, true);
+    addBlock(cx + 0.35, gy + 0.9, cz - 0.2, 0.75, 0.55, 0.75, mat, false, true);
   }
 
   function addPlanterBox(cx: number, cz: number, flowering = true): void {
@@ -1900,8 +2265,8 @@ export function buildPostApocalypticWorld(
     loc.p(1.45, 4.35, -0.2, 0.34, 1.0, 0.04, Materials.trafficLight, false, false);
   }
 
-  function addChainFenceSegment(cx: number, cz: number, len = 6.0, rotY = 0, height = 2.2): void {
-    const loc = createLocal(cx, cz, rotY);
+  function addChainFenceSegment(cx: number, cz: number, len = 6.0, rotY = 0, height = 2.2, yBase = 0): void {
+    const loc = createLocal(cx, cz, rotY, yBase);
     loc.decal(0, height / 2 + 0.12, 0, len, height, Materials.chainFence, 0);
     const posts = Math.max(2, Math.round(len / 3));
     for (let i = 0; i <= posts; i++) {
@@ -1912,7 +2277,7 @@ export function buildPostApocalypticWorld(
     const s = Math.abs(Math.sin(rotY));
     const bw = len * c + 0.36 * s;
     const bd = len * s + 0.36 * c;
-    colliders.push({ minX: cx - bw / 2, maxX: cx + bw / 2, minY: 0, maxY: height, minZ: cz - bd / 2, maxZ: cz + bd / 2 });
+    colliders.push({ minX: cx - bw / 2, maxX: cx + bw / 2, minY: yBase, maxY: yBase + height, minZ: cz - bd / 2, maxZ: cz + bd / 2 });
   }
 
   // ==================== DETAILED MULTI-PART FURNITURE (ROTATION-AWARE) ====================
@@ -3040,12 +3405,13 @@ export function buildPostApocalypticWorld(
   }
 
   function buildVoxelCar(x: number, z: number, bodyMat: THREE.Material, rotY = 0, isPolice = false): void {
-    const loc = createLocal(x, z, rotY);
+    const baseY = Math.max(Math.abs(x), Math.abs(z)) > CITY_HALF_SIZE ? terrainY(x, z) : 0;
+    const loc = createLocal(x, z, rotY, baseY);
     const c = Math.abs(Math.cos(rotY));
     const s = Math.abs(Math.sin(rotY));
     const cw = 2.2 * c + 4.2 * s;
     const cd = 2.2 * s + 4.2 * c;
-    colliders.push({ minX: x - cw / 2, maxX: x + cw / 2, minY: 0, maxY: 1.55, minZ: z - cd / 2, maxZ: z + cd / 2 });
+    colliders.push({ minX: x - cw / 2, maxX: x + cw / 2, minY: baseY, maxY: baseY + 1.55, minZ: z - cd / 2, maxZ: z + cd / 2 });
 
     loc.p(0, 0.65, 0, 2.1, 0.7, 4.2, bodyMat, false, true);
     loc.p(0, 1.25, -0.2, 1.85, 0.6, 2.2, bodyMat, false, true);
@@ -3069,12 +3435,15 @@ export function buildPostApocalypticWorld(
       loc.p(-0.4, 1.62, -0.2, 0.45, 0.16, 0.32, Materials.redNeonGlow, false, false);
       loc.p(0.4, 1.62, -0.2, 0.45, 0.16, 0.32, Materials.blueMetal, false, false);
     }
+    if (baseY > 0.05) {
+      loc.p(0, 0.12, 0, 2.5, 0.2, 4.4, Materials.moss, false, false);
+    }
 
     // Hinged openable rear trunk lid with loot chance
     const trunkHinge = loc.toWorld(0, -1.32);
     const trunkPivot = new THREE.Group();
     trunkPivot.rotation.order = 'YXZ';
-    trunkPivot.position.set(trunkHinge[0], 1.01, trunkHinge[1]);
+    trunkPivot.position.set(trunkHinge[0], baseY + 1.01, trunkHinge[1]);
     trunkPivot.rotation.y = rotY;
     const lidMesh = new THREE.Mesh(prepareStandaloneBoxGeo(1.94, 0.1, 0.76, bodyMat), bodyMat);
     lidMesh.position.set(0, 0.05, -0.38);
@@ -3090,7 +3459,7 @@ export function buildPostApocalypticWorld(
       id: `int_${interactSeq++}`,
       kind: 'trunk',
       x: tx,
-      y: 0.9,
+      y: baseY + 0.9,
       z: tz,
       pivot: trunkPivot,
       isOpen: false,
@@ -3106,19 +3475,20 @@ export function buildPostApocalypticWorld(
       label: isPolice ? 'Porta-malas da Viatura' : 'Porta-malas',
     });
 
-    if (hashPos(x, z) > 0.65) {
+    if (baseY <= 0.05 && hashPos(x, z) > 0.65) {
       alarmZones.push({ x, y: 0.7, z, radius: 5.2, label: 'Alarme do Carro', triggered: false });
     }
-    addWeedCluster(x, z, 5, 2.1, 0.04);
+    addWeedCluster(x, z, 5, 2.1, baseY + 0.04);
   }
 
   function buildVoxelVan(x: number, z: number, bodyMat: THREE.Material, rotY = 0): void {
-    const loc = createLocal(x, z, rotY);
+    const baseY = Math.max(Math.abs(x), Math.abs(z)) > CITY_HALF_SIZE ? terrainY(x, z) : 0;
+    const loc = createLocal(x, z, rotY, baseY);
     const c = Math.abs(Math.cos(rotY));
     const s = Math.abs(Math.sin(rotY));
     const vw = 2.4 * c + 5.2 * s;
     const vd = 2.4 * s + 5.2 * c;
-    colliders.push({ minX: x - vw / 2, maxX: x + vw / 2, minY: 0, maxY: 2.1, minZ: z - vd / 2, maxZ: z + vd / 2 });
+    colliders.push({ minX: x - vw / 2, maxX: x + vw / 2, minY: baseY, maxY: baseY + 2.1, minZ: z - vd / 2, maxZ: z + vd / 2 });
 
     loc.p(0, 0.9, 0, 2.3, 1.2, 5.0, bodyMat, false, true);
     loc.p(0, 1.75, -0.4, 2.2, 0.7, 4.0, bodyMat, false, true);
@@ -3137,7 +3507,7 @@ export function buildPostApocalypticWorld(
     const hatchHinge = loc.toWorld(0, -2.51);
     const hatchPivot = new THREE.Group();
     hatchPivot.rotation.order = 'YXZ';
-    hatchPivot.position.set(hatchHinge[0], 1.92, hatchHinge[1]);
+    hatchPivot.position.set(hatchHinge[0], baseY + 1.92, hatchHinge[1]);
     hatchPivot.rotation.y = rotY;
     const hatchLeaf = new THREE.Mesh(prepareStandaloneBoxGeo(2.05, 1.15, 0.12, bodyMat), bodyMat);
     hatchLeaf.position.set(0, -0.58, -0.06);
@@ -3153,7 +3523,7 @@ export function buildPostApocalypticWorld(
       id: `int_${interactSeq++}`,
       kind: 'trunk',
       x: tx,
-      y: 1.0,
+      y: baseY + 1.0,
       z: tz,
       pivot: hatchPivot,
       isOpen: false,
@@ -3169,22 +3539,628 @@ export function buildPostApocalypticWorld(
       label: 'Porta-malas da Van',
     });
 
-    addWeedCluster(x, z, 5, 2.4, 0.04);
+    addWeedCluster(x, z, 5, 2.4, baseY + 0.04);
+  }
+
+  function addTallGrassPatch(cx: number, cz: number, count = 18, radius = 3.6, baseY?: number): void {
+    const palette = [0x6e9c38, 0x56822b, 0x7ba842, 0x4c7524, 0x8db34b];
+    for (let i = 0; i < count; i++) {
+      const h = hashPos(cx * 0.7 + i * 3.1, cz * 0.9 - i * 2.3);
+      const h2 = hashPos(cz * 1.1 + i * 5.7, cx * 0.5 + i);
+      const ang = h * Math.PI * 2;
+      const dist = Math.sqrt(h2) * radius;
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      const gy = baseY !== undefined ? baseY : terrainY(px, pz);
+      if (gy < CREEK_WATER_Y + 0.08 && Math.max(Math.abs(px), Math.abs(pz)) > CITY_HALF_SIZE) continue;
+      const scaleY = 0.86 + (h * 0.55);
+      const scaleXZ = 0.95 + (h2 * 0.45);
+      dummy.position.set(px, gy + (1.35 * scaleY) / 2 - 0.05, pz);
+      dummy.rotation.set(0.04 * Math.sin(i), h * Math.PI, 0.04 * Math.cos(i));
+      dummy.scale.set(scaleXZ, scaleY, scaleXZ);
+      dummy.updateMatrix();
+      pushInstanceBucket(tallGrassBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
+    }
+  }
+
+  function addForestFernCluster(cx: number, cz: number, count = 8, radius = 3.2, baseY?: number): void {
+    const palette = [0x3d7a2b, 0x2f6823, 0x4b8f34, 0x356e28];
+    for (let i = 0; i < count; i++) {
+      const h = hashPos(cx * 0.83 + i * 4.1, cz * 0.77 - i * 3.7);
+      const h2 = hashPos(cz * 1.13 + i * 2.9, cx * 0.61 + i * 1.7);
+      const ang = h * Math.PI * 2;
+      const dist = Math.sqrt(h2) * radius;
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      const gy = baseY !== undefined ? baseY : terrainY(px, pz);
+      if (gy < CREEK_WATER_Y + 0.08 && Math.max(Math.abs(px), Math.abs(pz)) > CITY_HALF_SIZE) continue;
+      const sXZ = 0.8 + h * 0.6;
+      const sY = 0.65 + h2 * 0.55;
+      dummy.position.set(px, gy + 0.34 * sY, pz);
+      dummy.rotation.set(0.24 * Math.sin(i * 1.3), h * Math.PI * 2, 0.24 * Math.cos(i * 1.3));
+      dummy.scale.set(sXZ, sY, sXZ);
+      dummy.updateMatrix();
+      pushInstanceBucket(fernBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
+    }
+  }
+
+  function addMushroomCluster(cx: number, cz: number, count = 4, radius = 1.6): void {
+    const palette = [0xdc4a38, 0xe89c46, 0xf3d8a0, 0xc95f3c];
+    for (let i = 0; i < count; i++) {
+      const h = hashPos(cx + i * 7.3, cz - i * 4.9);
+      const ang = h * Math.PI * 2;
+      const dist = 0.3 + hashPos(cz + i, cx) * radius;
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      const gy = terrainY(px, pz);
+      if (gy < CREEK_WATER_Y + 0.1) continue;
+      const sc = 0.75 + h * 0.65;
+      dummy.position.set(px, gy + 0.11 * sc, pz);
+      dummy.rotation.set(0, h * Math.PI, 0);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      pushInstanceBucket(mushroomBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
+    }
+  }
+
+  function addCattailCluster(cx: number, cz: number, count = 5, radius = 1.4): void {
+    const palette = [0x4c7c2c, 0x5c8c34, 0x3f6b24];
+    for (let i = 0; i < count; i++) {
+      const h = hashPos(cx * 1.1 + i * 2.7, cz * 0.9 + i * 5.3);
+      const ang = h * Math.PI * 2;
+      const dist = hashPos(cz + i * 1.9, cx) * radius;
+      const px = cx + Math.cos(ang) * dist;
+      const pz = cz + Math.sin(ang) * dist;
+      const gy = terrainY(px, pz);
+      if (gy < CREEK_WATER_Y - 0.5 || gy > CREEK_WATER_Y + 0.65) continue;
+      const sy = 0.85 + h * 0.55;
+      dummy.position.set(px, Math.max(gy, CREEK_WATER_Y - 0.25) + 0.82 * sy, pz);
+      dummy.rotation.set(0.05 * Math.sin(i), h * Math.PI, 0.05 * Math.cos(i));
+      dummy.scale.set(0.9 + h * 0.35, sy, 0.9 + h * 0.35);
+      dummy.updateMatrix();
+      pushInstanceBucket(cattailBuckets, dummy.matrix.clone(), new THREE.Color(palette[i % palette.length]), px, pz);
+    }
+  }
+
+  function addBoulder(cx: number, cz: number, rotY = 0, scale = 1): void {
+    const h = hashPos(cx, cz);
+    const s = scale * (0.85 + h * 0.45);
+    const baseY = terrainY(cx, cz) - 0.28;
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.p(0, 0.65 * s, 0, 2.2 * s, 1.3 * s, 1.9 * s, Materials.stone, true, true);
+    loc.p(-0.4 * s, 1.15 * s, 0.15 * s, 1.2 * s, 0.75 * s, 1.1 * s, Materials.mossyStoneBrick, false, true);
+    loc.p(0.6 * s, 0.4 * s, -0.5 * s, 1.0 * s, 0.8 * s, 0.9 * s, Materials.moss, false, false);
+    addTallGrassPatch(cx, cz, 12, 2.8 * s);
+    addForestFernCluster(cx, cz, 5, 2.6 * s);
+  }
+
+  function addFallenLog(cx: number, cz: number, rotY = 0): void {
+    const baseY = terrainY(cx, cz) - 0.15;
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.p(0, 0.46, 0, 5.4, 0.92, 0.92, Materials.sequoiaBark, true, true);
+    loc.p(-1.2, 0.94, 0.08, 1.6, 0.14, 0.72, Materials.moss, false, false);
+    loc.p(1.4, 0.92, -0.06, 1.2, 0.12, 0.68, Materials.moss, false, false);
+    loc.p(2.1, 0.82, 0.48, 0.9, 0.34, 0.34, Materials.sequoiaBark, false, true, 0, 0.4, 0.2);
+    addTallGrassPatch(cx, cz, 14, 3.4);
+    addForestFernCluster(cx, cz, 7, 3.0);
+    addMushroomCluster(cx, cz, 5, 1.8);
+  }
+
+  function buildTreeStump(cx: number, cz: number, rotY = 0): void {
+    const h = hashPos(cx, cz);
+    const w = 1.45 + h * 0.75;
+    const stH = 1.05 + h * 0.65;
+    const baseY = terrainY(cx, cz) - 0.2;
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.p(0, stH * 0.5, 0, w, stH, w, Materials.sequoiaBark, true, true);
+    loc.p(0, stH + 0.05, 0, w * 0.86, 0.12, w * 0.86, Materials.wood, false, false);
+    loc.p(0.35, 0.32, 0.4, w + 0.55, 0.45, w * 0.55, Materials.moss, false, false);
+    addForestFernCluster(cx, cz, 6, 2.3);
+    addMushroomCluster(cx, cz, 4, 1.4);
+  }
+
+  function buildTrailSignpost(cx: number, cz: number, rotY = 0): void {
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.p(0, 1.35, 0, 0.22, 2.7, 0.22, Materials.darkWood, true, true);
+    loc.p(0.45, 2.28, 0, 1.15, 0.28, 0.1, Materials.wood, false, true, 0, 0.15, 0);
+    loc.p(-0.42, 1.88, 0, 1.05, 0.26, 0.1, Materials.wood, false, true, 0, -0.22, 0);
+    loc.p(0, 0.16, 0, 0.65, 0.32, 0.65, Materials.stone, false, false);
+    addTallGrassPatch(cx, cz, 8, 2.0);
+  }
+
+  function buildForestCampsite(cx: number, cz: number, rotY = 0): void {
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.pushMinimap(6.5, 6.5, 'special', 'Acampamento');
+    minimapMarkers.push({ x: cx, z: cz, kind: 'campfire', label: 'Acampamento' });
+
+    // Ground tarp & olive A-frame survivor tent (composite 5-part structure)
+    loc.p(-1.6, 0.06, -0.8, 3.2, 0.1, 3.6, Materials.forestDirt, false, false);
+    loc.p(-2.75, 0.82, -0.8, 0.14, 1.65, 3.1, Materials.oliveCanvas, true, true, 0, 0, -0.45);
+    loc.p(-0.45, 0.82, -0.8, 0.14, 1.65, 3.1, Materials.oliveCanvas, true, true, 0, 0, 0.45);
+    loc.p(-1.6, 0.82, -2.3, 2.1, 1.45, 0.14, Materials.oliveCanvas, true, true);
+    loc.p(-1.6, 1.56, -0.8, 0.18, 0.18, 3.2, Materials.darkWood, false, false);
+    loc.p(-1.6, 0.24, -0.8, 1.05, 0.2, 2.1, Materials.bedRed, false, false);
+
+    // Log seat & supply crate + hanging lantern pole
+    loc.p(2.2, 0.3, 0.9, 0.58, 0.56, 2.3, Materials.log, true, true);
+    loc.p(1.4, 0.46, -1.7, 0.92, 0.88, 0.92, Materials.crate, true, true);
+    loc.p(2.3, 1.35, -1.7, 0.14, 2.7, 0.14, Materials.darkWood, true, true);
+    loc.p(2.05, 2.55, -1.7, 0.55, 0.12, 0.12, Materials.metal, false, false);
+    loc.p(1.82, 2.28, -1.7, 0.24, 0.34, 0.24, Materials.emberGlow, false, false);
+
+    const [fx, fz] = loc.toWorld(0.6, 1.2);
+    addCampfire(fx, fz, baseY);
+    const [lx1, lz1] = loc.toWorld(-1.6, -0.2);
+    const [lx2, lz2] = loc.toWorld(1.4, -0.9);
+    lootSpawns.push(
+      { x: lx1, y: baseY + 0.35, z: lz1, type: 'food' },
+      { x: lx2, y: baseY + 0.95, z: lz2, type: 'water' }
+    );
+    addForestFernCluster(cx, cz, 8, 4.6);
+  }
+
+  function buildSequoiaTree(x: number, z: number): void {
+    const h = hashPos(x, z);
+    const trunkH = 22 + h * 11.5;
+    const trunkW = 2.0 + h * 0.85;
+    const baseY = terrainY(x, z) - 0.42;
+    // Buttress roots & flared base sunken into terrain slope
+    addBlock(x, baseY + trunkH * 0.5, z, trunkW, trunkH, trunkW, Materials.sequoiaBark, true, true);
+    addBlock(x, baseY + 1.3, z, trunkW + 1.1, 2.6, trunkW + 0.55, Materials.sequoiaBark, false, true);
+    addBlock(x, baseY + 1.1, z, trunkW + 0.55, 2.2, trunkW + 1.1, Materials.sequoiaBark, false, true);
+    addBlock(x, baseY + 0.26, z, trunkW + 2.1, 0.36, trunkW + 2.1, Materials.moss, false, false);
+
+    // Lower bare bark stubs
+    const stubSide = h > 0.5 ? 1 : -1;
+    addBlock(x + stubSide * (trunkW * 0.72), baseY + trunkH * 0.42, z, 1.4, 0.42, 0.42, Materials.sequoiaBark, false, true);
+
+    // Towering stepped evergreen redwood crown layers
+    const crownStart = baseY + trunkH * 0.52;
+    const tiers = [
+      { y: crownStart, w: 9.4, h: 2.8 },
+      { y: crownStart + 3.0, w: 7.8, h: 2.6 },
+      { y: crownStart + 5.8, w: 6.2, h: 2.4 },
+      { y: crownStart + 8.3, w: 4.5, h: 2.2 },
+      { y: crownStart + 10.5, w: 2.6, h: 2.0 },
+    ];
+    tiers.forEach((t) => {
+      addBlock(x, t.y, z, t.w, t.h, t.w, Materials.sequoiaLeaves, false, true);
+    });
+    addTallGrassPatch(x, z, 16, 4.4);
+    addForestFernCluster(x, z, 9, 4.2);
+    if (h > 0.42) addMushroomCluster(x + trunkW * 0.8, z - trunkW * 0.6, 4, 1.5);
+  }
+
+  function buildRangerWatchtower(cx: number, cz: number, rotY = 0): void {
+    const deckY = 10.0;
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
+    loc.pushMinimap(7.0, 7.0, 'special', 'Posto de Vigia Florestal');
+    minimapMarkers.push({ x: cx, z: cz, kind: 'watchtower', label: 'Posto Florestal' });
+
+    // Concrete base pad + deep foundation skirt & heavy timber legs
+    loc.p(0, -0.35, 0, 7.8, 0.9, 7.8, Materials.stone, false, false);
+    loc.p(0, 0.14, 0, 7.4, 0.24, 7.4, Materials.stone, true, false);
+    [[-2.5, -2.5], [2.5, -2.5], [-2.5, 2.5], [2.5, 2.5]].forEach(([px, pz]) => {
+      loc.p(px, deckY * 0.5, pz, 0.52, deckY, 0.52, Materials.darkWood, true, true);
+      loc.p(px, 0.45, pz, 0.78, 0.7, 0.78, Materials.mossyStoneBrick, true, false);
+    });
+
+    // Diagonal & horizontal structural bracing + mid landing at y=5.0
+    loc.p(0, 5.0, 0, 5.6, 0.34, 5.6, Materials.wood, true, true);
+    loc.p(-2.5, 2.6, 0, 0.22, 0.22, 4.8, Materials.darkWood, false, false);
+    loc.p(2.5, 2.6, 0, 0.22, 0.22, 4.8, Materials.darkWood, false, false);
+    loc.p(0, 7.5, -2.5, 4.8, 0.22, 0.22, Materials.darkWood, false, false);
+
+    // 2-flight switchback stairs up to the fire-lookout deck
+    loc.p(-3.75, 5.0, -2.1, 1.85, 0.32, 1.8, Materials.wood, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -3.75, baseY + 0.24, 3.3, 8, 0, -0.78, 1.55, Materials.wood, 4.92);
+    loc.p(3.75, deckY, 2.1, 1.85, 0.32, 1.8, Materials.wood, true, true);
+    buildStaircaseRotated(cx, cz, rotY, 3.75, baseY + 5.12, -2.6, 8, 0, 0.78, 1.55, Materials.wood, 5.02);
+
+    // Upper lookout deck + wrap-around guardrails
+    loc.p(0, deckY, 0, 6.8, 0.36, 6.8, Materials.wood, true, true);
+    loc.p(0, deckY + 0.7, -3.2, 6.8, 1.05, 0.22, Materials.darkWood, true, false);
+    loc.p(-1.5, deckY + 0.7, 3.2, 3.6, 1.05, 0.22, Materials.darkWood, true, false);
+    loc.p(-3.2, deckY + 0.7, 0, 0.22, 1.05, 6.4, Materials.darkWood, true, false);
+    loc.p(3.2, deckY + 0.7, -1.3, 0.22, 1.05, 3.8, Materials.darkWood, true, false);
+
+    // Lookout cabin on deck (4.4 x 4.4) with open panoramic window bays & pitched roof
+    loc.p(-2.0, deckY + 1.8, -2.0, 0.35, 3.2, 0.35, Materials.darkWood, true, true);
+    loc.p(2.0, deckY + 1.8, -2.0, 0.35, 3.2, 0.35, Materials.darkWood, true, true);
+    loc.p(-2.0, deckY + 1.8, 2.0, 0.35, 3.2, 0.35, Materials.darkWood, true, true);
+    loc.p(2.0, deckY + 1.8, 2.0, 0.35, 3.2, 0.35, Materials.darkWood, true, true);
+    loc.p(0, deckY + 0.65, -2.0, 4.0, 0.9, 0.26, Materials.wood, true, true);
+    loc.p(-2.0, deckY + 0.65, 0, 0.26, 0.9, 4.0, Materials.wood, true, true);
+    loc.p(0, deckY + 3.45, 0, 5.4, 0.34, 5.4, Materials.slateRoof, true, true);
+    loc.p(0, deckY + 3.92, 0, 3.4, 0.56, 3.4, Materials.slateRoof, false, true);
+    loc.p(1.4, deckY + 5.2, -1.4, 0.14, 2.4, 0.14, Materials.metal, false, false);
+    loc.p(1.4, deckY + 6.45, -1.4, 0.24, 0.24, 0.24, Materials.redNeonGlow, false, false);
+
+    // Lookout radio & gear
+    const [rx, rz] = loc.toWorld(-1.1, -1.1);
+    addMilitaryCotAndRadio(rx, baseY + deckY + 0.18, rz, rotY);
+    addWeaponPickup(cx, baseY + deckY + 0.22, cz + 0.9, 'rifle', 'Rifle de Longo Alcance');
+    lootSpawns.push(
+      { x: cx + 0.9, y: baseY + deckY + 0.25, z: cz - 0.8, type: 'ammo' },
+      { x: cx - 0.8, y: baseY + 5.25, z: cz + 0.8, type: 'medkit' },
+      { x: cx + 0.8, y: baseY + 0.3, z: cz + 1.2, type: 'water' }
+    );
+  }
+
+  function buildWoodenBridge(cx: number, cz: number, spanLen: number, width: number, rotY: number): void {
+    const loc = createLocal(cx, cz, rotY);
+    const deckY = 0.72;
+    minimapMarkers.push({ x: cx, z: cz, kind: 'bridge', label: 'Ponte' });
+    minimapRoads.push({
+      x: cx - (Math.abs(Math.cos(rotY)) * width + Math.abs(Math.sin(rotY)) * spanLen) * 0.5,
+      z: cz - (Math.abs(Math.sin(rotY)) * width + Math.abs(Math.cos(rotY)) * spanLen) * 0.5,
+      w: Math.abs(Math.cos(rotY)) * width + Math.abs(Math.sin(rotY)) * spanLen,
+      d: Math.abs(Math.sin(rotY)) * width + Math.abs(Math.cos(rotY)) * spanLen,
+      kind: 'trail',
+    });
+
+    // Main timber plank deck (walkable above deep creek)
+    loc.p(0, deckY, 0, width, 0.26, spanLen, Materials.wood, true, true);
+    // Gentle approach ramps down to bank height
+    loc.p(0, deckY * 0.55, -spanLen * 0.5 - 1.35, width, 0.24, 2.9, Materials.wood, true, false, -0.22, 0, 0);
+    loc.p(0, deckY * 0.55, spanLen * 0.5 + 1.35, width, 0.24, 2.9, Materials.wood, true, false, 0.22, 0, 0);
+    // Deep support pilings grounded down into the submerged riverbed (-2.6m)
+    const pilingH = deckY + 2.6;
+    const pilingCenterY = (deckY - 2.6) * 0.5;
+    [-spanLen * 0.34, 0, spanLen * 0.34].forEach((pz) => {
+      loc.p(-width * 0.44, pilingCenterY, pz, 0.42, pilingH, 0.42, Materials.darkWood, true, false);
+      loc.p(width * 0.44, pilingCenterY, pz, 0.42, pilingH, 0.42, Materials.darkWood, true, false);
+      loc.p(-width * 0.47, deckY + 0.55, pz, 0.2, 1.0, 0.2, Materials.darkWood, false, true);
+      loc.p(width * 0.47, deckY + 0.55, pz, 0.2, 1.0, 0.2, Materials.darkWood, false, true);
+    });
+    // Side handrails
+    loc.p(-width * 0.47, deckY + 0.95, 0, 0.18, 0.14, spanLen, Materials.darkWood, true, false);
+    loc.p(width * 0.47, deckY + 0.95, 0, 0.18, 0.14, spanLen, Materials.darkWood, true, false);
+  }
+
+  function addDirtTrailSegment(x0: number, z0: number, x1: number, z1: number, width = 4.6): void {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const totalLen = Math.hypot(dx, dz);
+    if (totalLen < 0.5) return;
+    const steps = Math.max(1, Math.ceil(totalLen / 6.0));
+    const rotY = Math.atan2(dx, dz);
+    const stepLen = totalLen / steps;
+    for (let s = 0; s < steps; s++) {
+      const t0 = s / steps;
+      const t1 = (s + 1) / steps;
+      const sx = x0 + dx * (t0 + t1) * 0.5;
+      const sz = z0 + dz * (t0 + t1) * 0.5;
+      if (isNearForestCreek(sx, sz, 6.2)) continue;
+      const sy = terrainY(sx, sz);
+      const y0 = terrainY(x0 + dx * t0, z0 + dz * t0);
+      const y1 = terrainY(x0 + dx * t1, z0 + dz * t1);
+      const pitch = -Math.atan2(y1 - y0, Math.max(0.5, stepLen));
+      const geo = new THREE.BoxGeometry(width, 0.08, stepLen + 0.9);
+      if (pitch !== 0) geo.rotateX(pitch);
+      if (rotY !== 0) geo.rotateY(rotY);
+      geo.translate(sx, sy + 0.03, sz);
+      const uv = geo.attributes.uv;
+      const pos = geo.attributes.position;
+      if (uv && pos) {
+        for (let i = 0; i < pos.count; i++) {
+          uv.setXY(i, pos.getX(i) / 2.4, pos.getZ(i) / 2.4);
+        }
+        uv.needsUpdate = true;
+      }
+      pushGeo(geo, Materials.forestDirt, false);
+    }
+    const cx = (x0 + x1) * 0.5;
+    const cz = (z0 + z1) * 0.5;
+    const mw = Math.abs(Math.cos(rotY)) * width + Math.abs(Math.sin(rotY)) * totalLen;
+    const md = Math.abs(Math.sin(rotY)) * width + Math.abs(Math.cos(rotY)) * totalLen;
+    minimapRoads.push({ x: cx - mw * 0.5, z: cz - md * 0.5, w: Math.max(width, mw), d: Math.max(width, md), kind: 'trail' });
+  }
+
+  function buildForestCreekAndTrails(): Array<{ species: AnimalSpecies; x: number; y: number; z: number; angle: number }> {
+    const bridgeCrossings: Array<{ x: number; z: number; rotY: number }> = [];
+    const waterChunkGeos = new Map<string, { cx: number; cz: number; geos: THREE.BufferGeometry[] }>();
+    const pushWaterGeo = (geo: THREE.BufferGeometry, wx: number, wz: number) => {
+      const cx = Math.round(wx / TERRAIN_CHUNK_SIZE);
+      const cz = Math.round(wz / TERRAIN_CHUNK_SIZE);
+      const key = `${cx},${cz}`;
+      let bucket = waterChunkGeos.get(key);
+      if (!bucket) {
+        bucket = { cx, cz, geos: [] };
+        waterChunkGeos.set(key, bucket);
+      }
+      const pos = geo.attributes.position;
+      if (pos && !geo.attributes.color) {
+        const cols = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          cols[i * 3] = 0.72;
+          cols[i * 3 + 1] = 0.90;
+          cols[i * 3 + 2] = 0.98;
+        }
+        geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      }
+      bucket.geos.push(geo);
+    };
+
+    // 1. North Creek Ribbon (West -> East into Waterfall Lagoon)
+    const northPts: Array<{ x: number; z: number }> = [];
+    for (let x = -512; x <= WATERFALL_POND_X + 4; x += 10) {
+      northPts.push({ x, z: getNorthCreekZ(x) });
+    }
+    // 2. East Creek Ribbon (Waterfall Lagoon -> South along East Forest)
+    const eastPts: Array<{ x: number; z: number }> = [];
+    for (let z = WATERFALL_POND_Z - 4; z <= 360; z += 10) {
+      eastPts.push({ x: getEastCreekX(z), z });
+    }
+    // 3. West Forest Tributary (North Creek -> South through West Hills)
+    const westPts: Array<{ x: number; z: number }> = [];
+    const westStartZ = getNorthCreekZ(-368) - 4;
+    for (let z = westStartZ; z <= 295; z += 10) {
+      westPts.push({ x: getWestCreekX(z), z });
+    }
+
+    const emitCreekRibbon = (pts: Array<{ x: number; z: number }>, baseWidth: number) => {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const len = Math.hypot(dx, dz) + 1.8;
+        const cx = (a.x + b.x) * 0.5;
+        const cz = (a.z + b.z) * 0.5;
+        const rotY = Math.atan2(dx, dz);
+        const w = baseWidth + Math.sin(i * 0.7) * 1.1;
+
+        const waterGeo = new THREE.PlaneGeometry(w, len);
+        waterGeo.rotateX(-Math.PI / 2);
+        waterGeo.rotateY(rotY);
+        waterGeo.translate(cx, CREEK_WATER_Y, cz);
+        pushWaterGeo(waterGeo, cx, cz);
+
+        const mw = Math.abs(Math.cos(rotY)) * w + Math.abs(Math.sin(rotY)) * len;
+        const md = Math.abs(Math.sin(rotY)) * w + Math.abs(Math.cos(rotY)) * len;
+        minimapRoads.push({ x: cx - mw * 0.5, z: cz - md * 0.5, w: mw, d: md, kind: 'creek' });
+
+        const perpX = Math.cos(rotY) * (w * 0.68);
+        const perpZ = -Math.sin(rotY) * (w * 0.68);
+        if (i % 2 === 0) {
+          addTallGrassPatch(cx + perpX * 1.18, cz + perpZ * 1.18, 12, 3.0);
+          addCattailCluster(cx + perpX * 0.95, cz + perpZ * 0.95, 5, 1.3);
+        } else {
+          addCattailCluster(cx - perpX * 0.95, cz - perpZ * 0.95, 5, 1.3);
+          addForestFernCluster(cx - perpX * 1.24, cz - perpZ * 1.24, 7, 2.8);
+        }
+        if (i % 3 === 1) {
+          const rx = cx - perpX * 1.02;
+          const rz = cz - perpZ * 1.02;
+          const ry = terrainY(rx, rz);
+          addBlock(rx, ry + 0.28, rz, 1.45, 0.85, 1.3, Materials.stone, false, true);
+          addBlock(rx + 0.35, ry + 0.72, rz, 0.85, 0.16, 0.8, Materials.moss, false, false);
+        }
+        if (i % 9 === 4) {
+          const sx = cx + perpX * 0.55;
+          const sz = cz + perpZ * 0.55;
+          const sy = terrainY(sx, sz);
+          addBlock(sx, sy + 0.32, sz, 2.4, 0.45, 0.45, Materials.sequoiaBark, false, true, true, 0, rotY + 0.35, 0.08);
+        }
+      }
+    };
+
+    emitCreekRibbon(northPts, 10.6);
+    emitCreekRibbon(eastPts, 10.2);
+    emitCreekRibbon(westPts, 9.4);
+
+    // 4. Scenic Waterfall & Deep Lagoon at NE cliff junction (342, -352)
+    const pondGeo = new THREE.CircleGeometry(WATERFALL_POND_RADIUS + 2.5, 24);
+    pondGeo.rotateX(-Math.PI / 2);
+    pondGeo.translate(WATERFALL_POND_X, CREEK_WATER_Y + 0.01, WATERFALL_POND_Z);
+    pushWaterGeo(pondGeo, WATERFALL_POND_X, WATERFALL_POND_Z);
+    minimapRoads.push({
+      x: WATERFALL_POND_X - WATERFALL_POND_RADIUS,
+      z: WATERFALL_POND_Z - WATERFALL_POND_RADIUS,
+      w: WATERFALL_POND_RADIUS * 2,
+      d: WATERFALL_POND_RADIUS * 2,
+      kind: 'creek',
+    });
+
+    // Rocky cascade cliff & whitewater falls pouring into the deep NE lagoon
+    const cliffX = WATERFALL_POND_X + 12;
+    const cliffZ = WATERFALL_POND_Z - 16;
+    const cliffBase = terrainY(cliffX, cliffZ) - 1.5;
+    addBlock(cliffX, cliffBase + 5.8, cliffZ, 16, 12.5, 7, Materials.stone, true, true);
+    addBlock(cliffX, cliffBase + 12.2, cliffZ, 16.4, 0.8, 7.4, Materials.moss, false, false);
+    const fallGeo = new THREE.PlaneGeometry(8.4, 13.0);
+    const fallPos = fallGeo.attributes.position;
+    if (fallPos) {
+      const fCols = new Float32Array(fallPos.count * 3);
+      for (let i = 0; i < fallPos.count; i++) {
+        fCols[i * 3] = 0.88;
+        fCols[i * 3 + 1] = 0.96;
+        fCols[i * 3 + 2] = 1.0;
+      }
+      fallGeo.setAttribute('color', new THREE.BufferAttribute(fCols, 3));
+    }
+    const fallMesh = new THREE.Mesh(fallGeo, Materials.creekWater);
+    fallMesh.position.set(cliffX - 1, cliffBase + 6.2, cliffZ + 3.6);
+    fallMesh.userData.ignoreBullet = true;
+    fallMesh.userData.chunkPos = { x: cliffX, z: cliffZ };
+    fallMesh.userData.chunkRadius = 70;
+    worldGroup.add(fallMesh);
+    addBlock(cliffX - 1, CREEK_WATER_Y + 0.18, cliffZ + 4.4, 9.2, 0.72, 2.8, Materials.pillowWhite, false, false);
+    smokeAnchors.push({ x: cliffX - 1, y: CREEK_WATER_Y + 0.55, z: cliffZ + 4.4, kind: 'mist' });
+    addTallGrassPatch(WATERFALL_POND_X - 16, WATERFALL_POND_Z + 14, 18, 4.6);
+    addCattailCluster(WATERFALL_POND_X - 14, WATERFALL_POND_Z + 12, 8, 2.4);
+    addForestFernCluster(WATERFALL_POND_X - 17, WATERFALL_POND_Z + 15, 10, 4.0);
+
+    // Emit chunked water meshes (high FPS + distance culled)
+    waterChunkGeos.forEach(({ cx, cz, geos }) => {
+      const merged = mergeGeometries(geos, false);
+      if (merged) {
+        merged.computeBoundingSphere();
+        const mesh = new THREE.Mesh(merged, Materials.creekWater);
+        mesh.userData.ignoreBullet = true;
+        mesh.userData.chunkPos = { x: cx * TERRAIN_CHUNK_SIZE, z: cz * TERRAIN_CHUNK_SIZE };
+        mesh.userData.chunkRadius = TERRAIN_CHUNK_SIZE * 0.95;
+        worldGroup.add(mesh);
+      }
+      geos.forEach((g) => g.dispose());
+    });
+
+    // 5. Walkable Wooden Bridges (7 bridges across North, East & West creek branches)
+    const northBridgeXs = [-210, 0, 210];
+    northBridgeXs.forEach((bx) => {
+      const bz = getNorthCreekZ(bx);
+      const slopeDz = getNorthCreekZ(bx + 2) - getNorthCreekZ(bx - 2);
+      const creekTangentAngle = Math.atan2(slopeDz, 4);
+      buildWoodenBridge(bx, bz, 15.6, 4.6, -creekTangentAngle);
+      bridgeCrossings.push({ x: bx, z: bz, rotY: -creekTangentAngle });
+    });
+    const eastBridgeZs = [-170, 0, 170];
+    eastBridgeZs.forEach((ez) => {
+      const ex = getEastCreekX(ez);
+      const slopeDx = getEastCreekX(ez + 2) - getEastCreekX(ez - 2);
+      const angle = Math.PI / 2 - Math.atan2(slopeDx, 4);
+      buildWoodenBridge(ex, ez, 15.2, 4.6, angle);
+      bridgeCrossings.push({ x: ex, z: ez, rotY: angle });
+    });
+    const westBz = 0;
+    const westBx = getWestCreekX(westBz);
+    buildWoodenBridge(westBx, westBz, 14.6, 4.6, Math.PI / 2);
+    bridgeCrossings.push({ x: westBx, z: westBz, rotY: Math.PI / 2 });
+
+    // 6. Terrain-Hugging Dirt Forest Trails connecting city gates -> bridges -> watchtowers & cabins
+    addDirtTrailSegment(0, -262, 0, bridgeCrossings[1].z + 8, 5.2);
+    addDirtTrailSegment(0, bridgeCrossings[1].z - 8, 0, -445, 4.4);
+    addDirtTrailSegment(-210, -262, -210, bridgeCrossings[0].z + 8, 4.4);
+    addDirtTrailSegment(-210, bridgeCrossings[0].z - 8, -320, -430, 4.2);
+    addDirtTrailSegment(210, -262, 210, bridgeCrossings[2].z + 8, 4.4);
+    addDirtTrailSegment(210, bridgeCrossings[2].z - 8, 224, -442, 4.2);
+    addDirtTrailSegment(262, 0, bridgeCrossings[4].x - 8, 0, 5.0);
+    addDirtTrailSegment(bridgeCrossings[4].x + 8, 0, 440, 22, 4.2);
+    addDirtTrailSegment(286, -96, bridgeCrossings[3].x - 8, -170, 4.4);
+    addDirtTrailSegment(bridgeCrossings[3].x + 8, -170, 430, -238, 4.2);
+    addDirtTrailSegment(-262, 0, westBx + 8, 0, 5.0);
+    addDirtTrailSegment(westBx - 8, 0, -442, 160, 4.2);
+    addDirtTrailSegment(0, 262, 0, 435, 5.0);
+    addDirtTrailSegment(-210, 262, -310, 420, 4.2);
+    addDirtTrailSegment(210, 262, 290, 415, 4.2);
+
+    // 7. Wildlife Spawns across Forest Clearings, Hills, Creek Banks & Sky (herds & flocks)
+    const spawns: Array<{ species: AnimalSpecies; x: number; y: number; z: number; angle: number }> = [];
+    const safeAnimalY = (ax: number, az: number): number | null => {
+      const info = getCreekInfo(ax, az, flatPads);
+      return info.inWater ? null : info.groundY;
+    };
+
+    const deerSpots: Array<[number, number]> = [
+      [-156, -298], [-58, -304], [62, -302], [176, -304], [-290, -296], [-430, -240],
+      [304, -220], [312, 48], [304, 212], [430, -112], [412, 154],
+      [-310, -88], [-306, 98], [-424, -44], [-428, 256],
+      [-286, 326], [-86, 336], [118, 334], [292, 318],
+      [320, -338], [-192, -396], [28, -424], [-404, 128], [404, -290],
+    ];
+    deerSpots.forEach(([ax, az], idx) => {
+      const sy = safeAnimalY(ax, az);
+      if (sy !== null) spawns.push({ species: 'deer', x: ax, y: sy, z: az, angle: idx * 1.1 });
+      // Spawn herd companions on every second clearing
+      if (idx % 2 === 0) {
+        const cx2 = ax + 3.4;
+        const cz2 = az - 2.6;
+        const sy2 = safeAnimalY(cx2, cz2);
+        if (sy2 !== null) spawns.push({ species: 'deer', x: cx2, y: sy2, z: cz2, angle: idx * 1.1 + 0.6 });
+      }
+    });
+
+    const foxSpots: Array<[number, number]> = [
+      [-236, -420], [-36, -428], [164, -412], [436, -342], [444, -20], [428, 270],
+      [-438, -320], [-432, 72], [-390, 344], [-152, 412], [62, 426], [244, 418],
+      [-108, -298], [94, -306], [294, -56], [-294, 48], [126, 296], [-126, 296],
+    ];
+    foxSpots.forEach(([ax, az], idx) => {
+      const sy = safeAnimalY(ax, az);
+      if (sy !== null) spawns.push({ species: 'fox', x: ax, y: sy, z: az, angle: idx * 0.9 });
+    });
+
+    const rabbitSpots: Array<[number, number]> = [
+      [-120, -292], [38, -294], [140, -290], [298, -142], [296, 128], [-294, -146],
+      [-298, 148], [-128, 304], [48, 312], [194, 308], [416, -276], [-414, -172],
+      [-418, 198], [386, 348], [-210, -328], [218, -328], [-328, -22], [326, 28],
+    ];
+    rabbitSpots.forEach(([ax, az], idx) => {
+      const sy = safeAnimalY(ax, az);
+      if (sy !== null) spawns.push({ species: 'rabbit', x: ax, y: sy, z: az, angle: idx * 1.4 });
+      if (idx % 3 === 0) {
+        const rx2 = ax - 2.1;
+        const rz2 = az + 1.8;
+        const sy2 = safeAnimalY(rx2, rz2);
+        if (sy2 !== null) spawns.push({ species: 'rabbit', x: rx2, y: sy2, z: rz2, angle: idx * 1.4 + 1.1 });
+      }
+    });
+
+    const birdSpots: Array<[number, number, number]> = [
+      [-260, 30, -370], [-40, 34, -400], [180, 32, -375], [360, 35, -310],
+      [410, 30, -80], [390, 29, 210], [-395, 29, -120], [-380, 31, 180],
+      [-180, 33, 380], [95, 32, 390], [0, 36, -180], [0, 36, 180],
+      [340, 28, -352], [-150, 27, -330], [290, 26, 80], [-290, 26, -60],
+    ];
+    birdSpots.forEach(([ax, ay, az], idx) => {
+      const baseH = ay + terrainY(ax, az) * 0.4;
+      spawns.push({ species: 'bird', x: ax, y: baseH, z: az, angle: idx * 0.85 });
+      spawns.push({ species: 'bird', x: ax + 4, y: baseH + 2.2, z: az - 3, angle: idx * 0.85 + 0.45 });
+    });
+
+    // 8. Automatic Forest Floor Undergrowth Carpet (instanced per 96m chunk for high FPS)
+    for (let fx = -486; fx <= 486; fx += 12) {
+      for (let fz = -486; fz <= 486; fz += 12) {
+        if (Math.abs(fx) < 262 && Math.abs(fz) < 262) continue;
+        if (Math.abs(fx) < 14 && Math.abs(fz) < 292) continue;
+        if (Math.abs(fz) < 14 && Math.abs(fx) < 292) continue;
+        const jx = fx + (hashPos(fx * 0.71, fz * 1.13) - 0.5) * 8.5;
+        const jz = fz + (hashPos(fz * 0.93, fx * 0.67) - 0.5) * 8.5;
+        if (Math.abs(jx) > 492 || Math.abs(jz) > 492) continue;
+        if (flatPads.some((p) => Math.hypot(jx - p.x, jz - p.z) < p.r + 1.5)) continue;
+        const cInfo = getCreekInfo(jx, jz, flatPads);
+        if (cInfo.inWater || cInfo.groundY < CREEK_WATER_Y + 0.14) continue;
+
+        const r = hashPos(jx * 1.9, jz * 2.3);
+        if (r < 0.44) {
+          addForestFernCluster(jx, jz, 5, 3.0, undefined);
+        } else if (r < 0.82) {
+          addTallGrassPatch(jx, jz, 8, 3.4);
+        } else {
+          addWeedCluster(jx, jz, 5, 2.6);
+        }
+        if (r > 0.84) {
+          addMushroomCluster(jx + 1.1, jz - 0.8, 3, 1.3);
+        }
+      }
+    }
+
+    return spawns;
   }
 
   function buildVoxelTree(x: number, z: number, type: 'oak' | 'pine' | 'dead' = 'oak'): void {
+    const baseY = Math.max(Math.abs(x), Math.abs(z)) > CITY_HALF_SIZE ? terrainY(x, z) - 0.25 : 0;
+    const h = hashPos(x, z);
+    const scale = Math.max(Math.abs(x), Math.abs(z)) > CITY_HALF_SIZE ? 0.82 + h * 0.45 : 1.0;
     if (type === 'dead') {
-      addBlock(x, 2.2, z, 0.75, 4.4, 0.75, Materials.log, true, true);
-      addBlock(x + 1.1, 3.6, z, 1.8, 0.35, 0.35, Materials.log, false, true);
+      addBlock(x, baseY + 2.2 * scale, z, 0.75, 4.4 * scale, 0.75, Materials.log, true, true);
+      addBlock(x + 1.1, baseY + 3.6 * scale, z, 1.8, 0.35, 0.35, Materials.log, false, true);
     } else if (type === 'pine') {
-      addBlock(x, 2.5, z, 0.9, 5, 0.9, Materials.log, true, true);
-      addBlock(x, 4.5, z, 5, 1.5, 5, Materials.pineLeaves, false, true);
-      addBlock(x, 6.0, z, 3.6, 1.5, 3.6, Materials.pineLeaves, false, true);
-      addBlock(x, 7.5, z, 2.2, 1.5, 2.2, Materials.pineLeaves, false, true);
+      addBlock(x, baseY + 2.5 * scale, z, 0.9, 5 * scale, 0.9, Materials.log, true, true);
+      addBlock(x, baseY + 4.5 * scale, z, 5 * scale, 1.5 * scale, 5 * scale, Materials.pineLeaves, false, true);
+      addBlock(x, baseY + 6.0 * scale, z, 3.6 * scale, 1.5 * scale, 3.6 * scale, Materials.pineLeaves, false, true);
+      addBlock(x, baseY + 7.5 * scale, z, 2.2 * scale, 1.5 * scale, 2.2 * scale, Materials.pineLeaves, false, true);
     } else {
-      addBlock(x, 2.0, z, 1, 4, 1, Materials.log, true, true);
-      addBlock(x, 4.6, z, 5, 2.2, 5, Materials.leaves, false, true);
-      addBlock(x, 6.2, z, 3, 1.2, 3, Materials.leaves, false, true);
+      addBlock(x, baseY + 2.0 * scale, z, 1, 4 * scale, 1, Materials.log, true, true);
+      addBlock(x, baseY + 4.6 * scale, z, 5 * scale, 2.2 * scale, 5 * scale, Materials.leaves, false, true);
+      addBlock(x, baseY + 6.2 * scale, z, 3 * scale, 1.2 * scale, 3 * scale, Materials.leaves, false, true);
+    }
+    if (baseY !== 0) {
+      addForestFernCluster(x, z, 5, 2.8);
     }
   }
 
@@ -3371,9 +4347,11 @@ export function buildPostApocalypticWorld(
   function buildForestCabin(cx: number, cz: number, rotY = 0): void {
     const w = 8;
     const d = 8;
-    const loc = createLocal(cx, cz, rotY);
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
     loc.pushMinimap(w, d, 'house', 'Cabana da Floresta');
 
+    loc.p(0, -0.28, 0, w + 1.6, 0.82, d + 2.6, Materials.mossyStoneBrick, false, false);
     loc.p(0, 0.16, 0, w + 1.2, 0.24, d + 2.2, Materials.wood, true, false);
     loc.p(0, 1.9, -d / 2 + 0.4, w, 3.4, 0.7, Materials.log, true, true);
     loc.p(-w / 2 + 0.4, 1.9, 0, 0.7, 3.4, d - 0.8, Materials.log, true, true);
@@ -3381,7 +4359,7 @@ export function buildPostApocalypticWorld(
     loc.p(-2.5, 1.9, d / 2 - 0.4, 3.0, 3.4, 0.7, Materials.log, true, true);
     loc.p(2.5, 1.9, d / 2 - 0.4, 3.0, 3.4, 0.7, Materials.log, true, true);
     loc.p(0, 3.25, d / 2 - 0.4, 2.2, 0.7, 0.7, Materials.log, true, true);
-    addInteractiveDoor(cx, cz, rotY, 0, 0.28, d / 2 - 0.4, 1.85, 2.55, 0.22, Materials.darkWood, 'Porta da Cabana');
+    addInteractiveDoor(cx, cz, rotY, 0, baseY + 0.28, d / 2 - 0.4, 1.85, 2.55, 0.22, Materials.darkWood, 'Porta da Cabana');
 
     // Gable roof & stone chimney
     loc.p(0, 3.9, 0.4, w + 1.2, 0.45, d + 2.2, Materials.roof, true, true);
@@ -3391,60 +4369,63 @@ export function buildPostApocalypticWorld(
 
     // Interior furniture + safe + hunting rifle
     const [bx, bz] = loc.toWorld(-2.0, -1.8);
-    addDetailedBed(bx, 0.28, bz, rotY);
+    addDetailedBed(bx, baseY + 0.28, bz, rotY);
     const [dx, dz] = loc.toWorld(1.8, -1.8);
-    addDetailedDiningSet(dx, 0.28, dz, rotY);
-    addInteractiveSafe(cx, cz, rotY, 2.2, 0.28, 1.8, ['ammo', 'medkit', 'grenade']);
+    addDetailedDiningSet(dx, baseY + 0.28, dz, rotY);
+    addInteractiveSafe(cx, cz, rotY, 2.2, baseY + 0.28, 1.8, ['ammo', 'medkit', 'grenade']);
     const [rx, rz] = loc.toWorld(-2.2, 1.8);
-    addWeaponPickup(rx, 0.35, rz, 'rifle', 'Rifle de Caça');
+    addWeaponPickup(rx, baseY + 0.35, rz, 'rifle', 'Rifle de Caça');
 
     const [lx1, lz1] = loc.toWorld(0, 0);
     lootSpawns.push(
-      { x: lx1, y: 0.35, z: lz1, type: 'food' },
-      { x: rx, y: 0.35, z: rz, type: 'water' }
+      { x: lx1, y: baseY + 0.35, z: lz1, type: 'food' },
+      { x: rx, y: baseY + 0.35, z: rz, type: 'water' }
     );
   }
 
   function buildMilitaryCheckpoint(cx: number, cz: number, rotY = 0): void {
-    const loc = createLocal(cx, cz, rotY);
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
     loc.pushMinimap(12, 8, 'military', 'Bloqueio Militar');
 
     // Sandbag barricades framing single chokepoint lane
     const [s1x, s1z] = loc.toWorld(-3.6, 1.2);
-    addSandbagWall(s1x, s1z, rotY, 0.04);
+    addSandbagWall(s1x, s1z, rotY, baseY + 0.04);
     const [s2x, s2z] = loc.toWorld(3.6, -1.2);
-    addSandbagWall(s2x, s2z, rotY, 0.04);
+    addSandbagWall(s2x, s2z, rotY, baseY + 0.04);
     loc.p(-3.5, 0.55, -1.2, 2.2, 1.1, 0.75, Materials.barrierStripe, true, true);
     loc.p(3.5, 0.55, 1.2, 2.2, 1.1, 0.75, Materials.barrierStripe, true, true);
 
     // Guard booth on side
     loc.p(-5.2, 1.4, 0, 2.6, 2.6, 2.8, Materials.oliveCanvas, true, true);
     loc.p(-5.2, 2.85, 0, 3.0, 0.35, 3.2, Materials.corrugatedMetal, false, true);
-    addBlock(cx, 0.12, cz, 0.18, 0.18, 0.18, Materials.metal, false, false);
+    addBlock(cx, baseY + 0.12, cz, 0.18, 0.18, 0.18, Materials.metal, false, false);
     const [bx, bz] = loc.toWorld(4.8, 0);
-    addExplosiveBarrel(bx, bz, 0.04);
+    addExplosiveBarrel(bx, bz, baseY + 0.04);
     const [lx, lz] = loc.toWorld(-5.0, 1.8);
-    lootSpawns.push({ x: lx, y: 0.2, z: lz, type: 'ammo' });
+    lootSpawns.push({ x: lx, y: baseY + 0.2, z: lz, type: 'ammo' });
   }
 
   function buildQuarantineZone(cx: number, cz: number, rotY = 0): void {
     const w = 18;
     const d = 16;
-    const loc = createLocal(cx, cz, rotY);
+    const baseY = terrainY(cx, cz);
+    const loc = createLocal(cx, cz, rotY, baseY);
     loc.pushMinimap(w, d, 'military', 'Zona de Quarentena');
 
+    loc.p(0, -0.32, 0, w + 1.0, 0.85, d + 1.0, Materials.grimeConcrete, false, false);
     loc.p(0, 0.14, 0, w, 0.18, d, Materials.grimeConcrete, true, false);
     // Biohazard perimeter chain fencing leaving front center entry open
     const [fn1x, fn1z] = loc.toWorld(0, -d / 2);
-    addChainFenceSegment(fn1x, fn1z, w - 0.6, rotY, 2.4);
+    addChainFenceSegment(fn1x, fn1z, w - 0.6, rotY, 2.4, baseY);
     const [fwx, fwz] = loc.toWorld(-w / 2, 0);
-    addChainFenceSegment(fwx, fwz, d - 0.6, rotY + Math.PI / 2, 2.4);
+    addChainFenceSegment(fwx, fwz, d - 0.6, rotY + Math.PI / 2, 2.4, baseY);
     const [fex, fez] = loc.toWorld(w / 2, 0);
-    addChainFenceSegment(fex, fez, d - 0.6, rotY + Math.PI / 2, 2.4);
+    addChainFenceSegment(fex, fez, d - 0.6, rotY + Math.PI / 2, 2.4, baseY);
     const [fs1x, fs1z] = loc.toWorld(-5.4, d / 2);
-    addChainFenceSegment(fs1x, fs1z, 6.2, rotY, 2.4);
+    addChainFenceSegment(fs1x, fs1z, 6.2, rotY, 2.4, baseY);
     const [fs2x, fs2z] = loc.toWorld(5.4, d / 2);
-    addChainFenceSegment(fs2x, fs2z, 6.2, rotY, 2.4);
+    addChainFenceSegment(fs2x, fs2z, 6.2, rotY, 2.4, baseY);
 
     // Yellow Hazmat Decon Tents + Banners
     loc.p(-4.6, 1.45, 1.2, 4.6, 2.7, 5.4, Materials.quarantineFabric, true, true);
@@ -3460,21 +4441,21 @@ export function buildPostApocalypticWorld(
     loc.p(2.2, 2.0, -1.7, 2.2, 3.8, 0.8, Materials.mossyStoneBrick, true, true);
     loc.p(0, 3.35, -1.7, 2.4, 1.1, 0.8, Materials.yellowMetal, true, true);
     loc.p(0, 4.05, -3.9, 8.0, 0.4, 5.2, Materials.slateRoof, true, true);
-    addInteractiveDoor(cx, cz, rotY, 0, 0.24, -1.7, 2.0, 2.6, 0.24, Materials.steelSafe, 'Bunker Quarentena', 'quarantine');
-    addInteractiveSafe(cx, cz, rotY, -1.5, 0.24, -4.6, ['grenade', 'medkit', 'ammo']);
+    addInteractiveDoor(cx, cz, rotY, 0, baseY + 0.24, -1.7, 2.0, 2.6, 0.24, Materials.steelSafe, 'Bunker Quarentena', 'quarantine');
+    addInteractiveSafe(cx, cz, rotY, -1.5, baseY + 0.24, -4.6, ['grenade', 'medkit', 'ammo']);
     const [wx, wz] = loc.toWorld(1.5, -4.4);
-    addWeaponPickup(wx, 0.3, wz, 'shotgun', 'Escopeta Tática 12G');
+    addWeaponPickup(wx, baseY + 0.3, wz, 'shotgun', 'Escopeta Tática 12G');
 
     const [fbx, fbz] = loc.toWorld(5.0, 2.2);
-    addFireBarrel(fbx, fbz, 0.24);
+    addFireBarrel(fbx, fbz, baseY + 0.24);
     const [ebx, ebz] = loc.toWorld(6.2, -1.8);
-    addExplosiveBarrel(ebx, ebz, 0.24);
+    addExplosiveBarrel(ebx, ebz, baseY + 0.24);
 
     const [l1x, l1z] = loc.toWorld(0, -3.4);
     const [l2x, l2z] = loc.toWorld(4.8, 4.2);
     lootSpawns.push(
-      { x: l1x, y: 0.3, z: l1z, type: 'medkit' },
-      { x: l2x, y: 0.3, z: l2z, type: 'grenade' }
+      { x: l1x, y: baseY + 0.3, z: l1z, type: 'medkit' },
+      { x: l2x, y: baseY + 0.3, z: l2z, type: 'grenade' }
     );
   }
 
@@ -3584,61 +4565,165 @@ export function buildPostApocalypticWorld(
     addRubblePatch(cx, cz, 6, 1.1, 0.02);
   }
 
-  // ==================== GROUND (420x420 WITH METRO STAIRWELL CUTOUTS), CLIFFS & SKYLINE ====================
-  addRectWithCutouts(-210, 210, -210, 210, metroCutouts, (rx0, rx1, rz0, rz1) => {
-    const gw = rx1 - rx0;
-    const gd = rz1 - rz0;
-    const gGeo = new THREE.BoxGeometry(gw, 1, gd);
-    const uv = gGeo.attributes.uv;
-    if (uv) {
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, uv.getX(i) * (gw / 4.0), uv.getY(i) * (gd / 4.0));
+  // ==================== CHUNKED TERRAIN (15x15 = 1080x1080m WITH HILLS & DEEP CREEK), TRAILS & BACKDROP ====================
+  for (let cx = -CHUNK_GRID_HALF; cx <= CHUNK_GRID_HALF; cx++) {
+    for (let cz = -CHUNK_GRID_HALF; cz <= CHUNK_GRID_HALF; cz++) {
+      const x0 = cx * TERRAIN_CHUNK_SIZE - TERRAIN_CHUNK_SIZE * 0.5;
+      const x1 = x0 + TERRAIN_CHUNK_SIZE;
+      const z0 = cz * TERRAIN_CHUNK_SIZE - TERRAIN_CHUNK_SIZE * 0.5;
+      const z1 = z0 + TERRAIN_CHUNK_SIZE;
+      const chunkCenterX = (x0 + x1) * 0.5;
+      const chunkCenterZ = (z0 + z1) * 0.5;
+
+      const isPureFlatCity =
+        x0 >= -CITY_HALF_SIZE &&
+        x1 <= CITY_HALF_SIZE &&
+        z0 >= -CITY_HALF_SIZE &&
+        z1 <= CITY_HALF_SIZE;
+
+      if (isPureFlatCity) {
+        addRectWithCutouts(x0, x1, z0, z1, metroCutouts, (rx0, rx1, rz0, rz1) => {
+          const gw = rx1 - rx0;
+          const gd = rz1 - rz0;
+          const gGeo = new THREE.BoxGeometry(gw, 1, gd);
+          const uv = gGeo.attributes.uv;
+          if (uv) {
+            for (let i = 0; i < uv.count; i++) {
+              uv.setXY(i, uv.getX(i) * (gw / 4.0), uv.getY(i) * (gd / 4.0));
+            }
+            uv.needsUpdate = true;
+          }
+          const pos = gGeo.attributes.position;
+          if (pos) {
+            const cols = new Float32Array(pos.count * 3);
+            cols.fill(0.96);
+            gGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+          }
+          const gMesh = new THREE.Mesh(gGeo, Materials.grassGround);
+          gMesh.position.set((rx0 + rx1) * 0.5, -0.5, (rz0 + rz1) * 0.5);
+          gMesh.receiveShadow = true;
+          gMesh.userData.isTerrainChunk = true;
+          gMesh.userData.chunkPos = { x: (rx0 + rx1) * 0.5, z: (rz0 + rz1) * 0.5 };
+          gMesh.userData.chunkRadius = Math.hypot(gw, gd) * 0.6;
+          worldGroup.add(gMesh);
+        });
+      } else {
+        const segs = 24;
+        const vertCols = segs + 1;
+        const vertCount = vertCols * vertCols;
+        const positions = new Float32Array(vertCount * 3);
+        const uvs = new Float32Array(vertCount * 2);
+        const colors = new Float32Array(vertCount * 3);
+        const indices: number[] = [];
+
+        let ptr = 0;
+        let uvPtr = 0;
+        for (let iz = 0; iz <= segs; iz++) {
+          const tz = iz / segs;
+          const wz = z0 + tz * TERRAIN_CHUNK_SIZE;
+          for (let ix = 0; ix <= segs; ix++) {
+            const tx = ix / segs;
+            const wx = x0 + tx * TERRAIN_CHUNK_SIZE;
+            const wy = terrainY(wx, wz);
+
+            positions[ptr] = wx;
+            positions[ptr + 1] = wy;
+            positions[ptr + 2] = wz;
+
+            uvs[uvPtr] = wx / 4.0;
+            uvs[uvPtr + 1] = wz / 4.0;
+
+            let r = 0.96;
+            let g = 0.99;
+            let b = 0.93;
+            if (wy < CREEK_WATER_Y - 0.45) {
+              // Deep submerged pebble riverbed
+              r = 0.42;
+              g = 0.40;
+              b = 0.36;
+            } else if (wy < CREEK_WATER_Y + 0.35 && Math.max(Math.abs(wx), Math.abs(wz)) > CITY_HALF_SIZE) {
+              // Damp muddy creek shoreline
+              r = 0.62;
+              g = 0.58;
+              b = 0.45;
+            } else if (wy > 6.0) {
+              // Higher evergreen ridge tint
+              r = 0.78;
+              g = 0.88;
+              b = 0.73;
+            } else {
+              const shade = 0.93 + hashPos(wx * 0.25, wz * 0.25) * 0.09;
+              r = shade;
+              g = shade * 1.03;
+              b = shade * 0.95;
+            }
+            colors[ptr] = r;
+            colors[ptr + 1] = g;
+            colors[ptr + 2] = b;
+
+            ptr += 3;
+            uvPtr += 2;
+          }
+        }
+
+        for (let iz = 0; iz < segs; iz++) {
+          for (let ix = 0; ix < segs; ix++) {
+            const a = iz * vertCols + ix;
+            const b = a + 1;
+            const c = a + vertCols;
+            const d = c + 1;
+            indices.push(a, c, b);
+            indices.push(b, c, d);
+          }
+        }
+
+        const tGeo = new THREE.BufferGeometry();
+        tGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        tGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+        tGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        tGeo.setIndex(indices);
+        tGeo.computeVertexNormals();
+        tGeo.computeBoundingBox();
+        tGeo.computeBoundingSphere();
+
+        const tMesh = new THREE.Mesh(tGeo, Materials.grassGround);
+        tMesh.receiveShadow = true;
+        tMesh.userData.isTerrainChunk = true;
+        tMesh.userData.chunkPos = { x: chunkCenterX, z: chunkCenterZ };
+        tMesh.userData.chunkRadius = TERRAIN_CHUNK_SIZE * 0.85;
+        worldGroup.add(tMesh);
       }
-      uv.needsUpdate = true;
     }
-    const gMesh = new THREE.Mesh(gGeo, Materials.grassGround);
-    gMesh.position.set((rx0 + rx1) * 0.5, -0.5, (rz0 + rz1) * 0.5);
-    gMesh.receiveShadow = true;
-    worldGroup.add(gMesh);
-  });
-
-  // Build connected underground metro corridors for aligned station pairs
-  connectedMetroPairs.forEach((pair) => buildConnectedMetroTunnel(pair));
-
-  for (let i = -190; i <= 190; i += 6) {
-    const h1 = 6 + (Math.abs(i * 7) % 5);
-    const h2 = 6 + (Math.abs(i * 11) % 5);
-    addBlock(i, h1 / 2, -191, 6.2, h1, 3, Materials.stone, true, false);
-    addBlock(i, h1 + 0.5, -191, 6.2, 1, 3, Materials.grassBlock, false, false);
-    addBlock(i, h2 / 2, 191, 6.2, h2, 3, Materials.stone, true, false);
-    addBlock(i, h2 + 0.5, 191, 6.2, 1, 3, Materials.grassBlock, false, false);
-    addBlock(-191, h2 / 2, i, 3, h2, 6.2, Materials.stone, true, false);
-    addBlock(-191, h2 + 0.5, i, 3, 1, 6.2, Materials.grassBlock, false, false);
-    addBlock(191, h1 / 2, i, 3, h1, 6.2, Materials.stone, true, false);
-    addBlock(191, h1 + 0.5, i, 3, 1, 6.2, Materials.grassBlock, false, false);
   }
 
-  // Distant Urban Skyline Backdrop beyond perimeter cliffs (zero physics / shadow cost)
+  // Build connected underground metro corridors & deep forest creek/trails network
+  connectedMetroPairs.forEach((pair) => buildConnectedMetroTunnel(pair));
+  const animalSpawns = buildForestCreekAndTrails();
+
+  // Distant Backdrop outside ±525: towering redwood mountain ridges on N/E/W & ruined skyline South
   const skylineMats = [Materials.grimeConcrete, Materials.mossyStoneBrick, Materials.slateRoof, Materials.officePanel];
   for (let side = 0; side < 4; side++) {
-    for (let k = -224; k <= 224; k += 24) {
+    for (let k = -540; k <= 540; k += 32) {
       const seed = Math.abs(k * 13 + side * 37);
-      const dist = 208 + (seed % 34);
+      const dist = 528 + (seed % 42);
       const bx = side < 2 ? k : side === 2 ? -dist : dist;
       const bz = side === 0 ? -dist : side === 1 ? dist : k;
-      const bw = 12 + (seed % 9);
-      const bd = 12 + ((seed >> 2) % 9);
-      const bh = 22 + (seed % 26);
-      const mat = skylineMats[seed % skylineMats.length];
-      addBlock(bx, bh / 2, bz, bw, bh, bd, mat, false, false);
-      if (seed % 3 === 0) {
-        addBlock(bx, bh + 3.2, bz, bw * 0.45, 6.4, bd * 0.45, Materials.mossyStoneBrick, false, false);
-        addBlock(bx, bh + 8.0, bz, 0.4, 4.0, 0.4, Materials.rust, false, false);
-        addBlock(bx, bh + 10.2, bz, 0.5, 0.5, 0.5, Materials.redNeonGlow, false, false);
-      } else if (seed % 5 === 0) {
-        // Distant silhouette crane
-        addBlock(bx, bh + 6.5, bz, 1.2, 13, 1.2, Materials.yellowMetal, false, false);
-        addBlock(bx + 5, bh + 12, bz, 14, 1.0, 1.0, Materials.yellowMetal, false, false);
+      if (side === 1 && Math.abs(k) < 260) {
+        const bw = 16 + (seed % 11);
+        const bd = 16 + ((seed >> 2) % 11);
+        const bh = 28 + (seed % 32);
+        const mat = skylineMats[seed % skylineMats.length];
+        addBlock(bx, bh / 2, bz, bw, bh, bd, mat, false, false);
+        if (seed % 3 === 0) {
+          addBlock(bx, bh + 3.2, bz, bw * 0.45, 6.4, bd * 0.45, Materials.mossyStoneBrick, false, false);
+          addBlock(bx, bh + 8.0, bz, 0.4, 4.0, 0.4, Materials.rust, false, false);
+          addBlock(bx, bh + 10.2, bz, 0.5, 0.5, 0.5, Materials.redNeonGlow, false, false);
+        }
+      } else {
+        const mw = 28 + (seed % 18);
+        const mh = 24 + (seed % 26);
+        addBlock(bx, mh / 2, bz, mw, mh, mw, Materials.sequoiaLeaves, false, false);
+        addBlock(bx, mh + 6, bz, mw * 0.62, 12, mw * 0.62, Materials.pineLeaves, false, false);
       }
     }
   }
@@ -3669,11 +4754,13 @@ export function buildPostApocalypticWorld(
     const d = item.d ?? cat?.d ?? 4;
     const h = cat?.h ?? 2;
 
+    const groundY = Math.max(Math.abs(item.x), Math.abs(item.z)) > CITY_HALF_SIZE ? terrainY(item.x, item.z) : 0;
+
     itemHitBoxes.push({
       id: item.id,
       type: item.type,
       x: item.x,
-      y: Math.max(0.15, h / 2),
+      y: groundY + Math.max(0.15, h / 2),
       z: item.z,
       w,
       h: Math.max(0.3, h),
@@ -3710,7 +4797,9 @@ export function buildPostApocalypticWorld(
               Math.abs(z) >= 17 &&
               Math.abs(Math.abs(z) - 48) >= 9 &&
               Math.abs(Math.abs(z) - 96) >= 8 &&
-              Math.abs(Math.abs(z) - 141.5) >= 8
+              Math.abs(Math.abs(z) - 141.5) >= 8 &&
+              Math.abs(Math.abs(z) - 187) >= 8 &&
+              Math.abs(Math.abs(z) - 232.5) >= 8
             ) {
               addBlock(item.x, 0.050, z, 0.34, 0.016, 2.1, Materials.roadStripe, false, false);
             }
@@ -3720,7 +4809,9 @@ export function buildPostApocalypticWorld(
               Math.abs(z) >= 16 &&
               Math.abs(Math.abs(z) - 48) >= 8 &&
               Math.abs(Math.abs(z) - 96) >= 8 &&
-              Math.abs(Math.abs(z) - 141.5) >= 8
+              Math.abs(Math.abs(z) - 141.5) >= 8 &&
+              Math.abs(Math.abs(z) - 187) >= 8 &&
+              Math.abs(Math.abs(z) - 232.5) >= 8
             ) {
               const side = (Math.abs(Math.round(z)) % 36 === 0) ? -1 : 1;
               addWeedCluster(item.x + side * (w / 2 - 0.8), z, 4, 1.3, 0.04);
@@ -3733,7 +4824,9 @@ export function buildPostApocalypticWorld(
               Math.abs(x) >= 17 &&
               Math.abs(Math.abs(x) - 48) >= 9 &&
               Math.abs(Math.abs(x) - 96) >= 8 &&
-              Math.abs(Math.abs(x) - 141.5) >= 8
+              Math.abs(Math.abs(x) - 141.5) >= 8 &&
+              Math.abs(Math.abs(x) - 187) >= 8 &&
+              Math.abs(Math.abs(x) - 232.5) >= 8
             ) {
               addBlock(x, 0.050, item.z, 2.1, 0.016, 0.34, Materials.roadStripe, false, false);
             }
@@ -3743,7 +4836,9 @@ export function buildPostApocalypticWorld(
               Math.abs(x) >= 16 &&
               Math.abs(Math.abs(x) - 48) >= 8 &&
               Math.abs(Math.abs(x) - 96) >= 8 &&
-              Math.abs(Math.abs(x) - 141.5) >= 8
+              Math.abs(Math.abs(x) - 141.5) >= 8 &&
+              Math.abs(Math.abs(x) - 187) >= 8 &&
+              Math.abs(Math.abs(x) - 232.5) >= 8
             ) {
               const side = (Math.abs(Math.round(x)) % 36 === 0) ? -1 : 1;
               addWeedCluster(x, item.z + side * (d / 2 - 0.8), 4, 1.3, 0.04);
@@ -3832,6 +4927,9 @@ export function buildPostApocalypticWorld(
       case 'cabin_forest':
         buildForestCabin(item.x, item.z, item.rotY);
         break;
+      case 'campsite_forest':
+        buildForestCampsite(item.x, item.z, item.rotY);
+        break;
       case 'building_apt':
         buildIntactBuilding(
           item.x,
@@ -3864,6 +4962,9 @@ export function buildPostApocalypticWorld(
         break;
       case 'watchtower':
         buildWoodenWatchtower(item.x, item.z, item.rotY);
+        break;
+      case 'ranger_post':
+        buildRangerWatchtower(item.x, item.z, item.rotY);
         break;
       case 'overpass':
         buildHighwayOverpass(item.x, item.z, item.rotY);
@@ -3938,17 +5039,20 @@ export function buildPostApocalypticWorld(
         loc.decal(0, 3.8, 0.1, 4.4, 2.1, Materials.highwaySign, 0);
         break;
       }
+      case 'trail_sign':
+        buildTrailSignpost(item.x, item.z, item.rotY);
+        break;
       case 'traffic_light':
         addTrafficLight(item.x, item.z, item.rotY);
         break;
       case 'barrier':
-        addBlock(item.x, 0.55, item.z, 2.2, 1.1, 0.75, Materials.barrierStripe, true, true, true, 0, item.rotY, 0);
+        addBlock(item.x, groundY + 0.55, item.z, 2.2, 1.1, 0.75, Materials.barrierStripe, true, true, true, 0, item.rotY, 0);
         break;
       case 'sandbag_wall':
-        addSandbagWall(item.x, item.z, item.rotY, 0.04);
+        addSandbagWall(item.x, item.z, item.rotY, groundY + 0.04);
         break;
       case 'chain_fence':
-        addChainFenceSegment(item.x, item.z, 6.0, item.rotY, 2.2);
+        addChainFenceSegment(item.x, item.z, 6.0, item.rotY, 2.2, groundY);
         break;
       case 'tree_oak':
         buildVoxelTree(item.x, item.z, 'oak');
@@ -3956,17 +5060,32 @@ export function buildPostApocalypticWorld(
       case 'tree_pine':
         buildVoxelTree(item.x, item.z, 'pine');
         break;
+      case 'tree_sequoia':
+        buildSequoiaTree(item.x, item.z);
+        break;
       case 'tree_dead':
         buildVoxelTree(item.x, item.z, 'dead');
         break;
+      case 'tree_stump':
+        buildTreeStump(item.x, item.z, item.rotY);
+        break;
+      case 'tall_grass':
+        addTallGrassPatch(item.x, item.z, 26, 4.6);
+        break;
+      case 'boulder':
+        addBoulder(item.x, item.z, item.rotY);
+        break;
+      case 'fallen_log':
+        addFallenLog(item.x, item.z, item.rotY);
+        break;
       case 'bush':
-        addBush(item.x, item.z, idx % 2 === 0, 0.04);
+        addBush(item.x, item.z, idx % 2 === 0, groundY + (groundY === 0 ? 0.04 : -0.08));
         break;
       case 'planter':
         addPlanterBox(item.x, item.z, true);
         break;
       case 'bench':
-        addBench(item.x, item.z, item.rotY, 0.04);
+        addBench(item.x, item.z, item.rotY, groundY + 0.04);
         break;
       case 'bus_stop':
         addBusStop(item.x, item.z, item.rotY, 0.04);
@@ -3978,34 +5097,46 @@ export function buildPostApocalypticWorld(
         buildStreetLamp(item.x, item.z, item.rotY, false, false);
         break;
       case 'trash_bin':
-        addTrashBin(item.x, item.z, 0.04);
+        addTrashBin(item.x, item.z, groundY + 0.04);
         break;
       case 'dumpster':
-        addDumpster(item.x, item.z, item.rotY, 0.04);
+        addDumpster(item.x, item.z, item.rotY, groundY + 0.04);
         break;
       case 'hydrant':
         addHydrant(item.x, item.z, 0.04);
         break;
       case 'fire_barrel':
-        addFireBarrel(item.x, item.z, 0);
+        addFireBarrel(item.x, item.z, groundY);
         break;
       case 'explosive_barrel':
-        addExplosiveBarrel(item.x, item.z, 0);
+        addExplosiveBarrel(item.x, item.z, groundY);
         break;
       case 'campfire':
-        addCampfire(item.x, item.z, 0);
+        addCampfire(item.x, item.z, groundY);
         break;
       case 'loot_crate': {
-        addBlock(item.x, 0.5, item.z, 0.95, 0.95, 0.95, Materials.crate, true, true);
+        addBlock(item.x, groundY + 0.5, item.z, 0.95, 0.95, 0.95, Materials.crate, true, true);
         const lootCycle: LootType[] = ['ammo', 'medkit', 'food', 'water', 'scrap', 'grenade'];
-        lootSpawns.push({ x: item.x, y: 1.0, z: item.z, type: lootCycle[idx % lootCycle.length] });
+        lootSpawns.push({ x: item.x, y: groundY + 1.0, z: item.z, type: lootCycle[idx % lootCycle.length] });
         break;
       }
     }
   });
 
   // ==================== FINALIZE SPATIAL CHUNKED BATCHES & INSTANCES ====================
-  shadowChunkBatches.forEach(({ mat, geos }) => {
+  const tagChunkMesh = (mesh: THREE.Object3D, chunkKey: string, radius: number) => {
+    if (chunkKey === 'sky') {
+      mesh.userData.isBackdrop = true;
+      return;
+    }
+    const [cxStr, czStr] = chunkKey.split(',');
+    const cx = Number(cxStr) || 0;
+    const cz = Number(czStr) || 0;
+    mesh.userData.chunkPos = { x: cx * TERRAIN_CHUNK_SIZE, z: cz * TERRAIN_CHUNK_SIZE };
+    mesh.userData.chunkRadius = radius;
+  };
+
+  shadowChunkBatches.forEach(({ chunkKey, mat, geos }) => {
     const merged = mergeGeometries(geos, false);
     if (merged) {
       merged.computeBoundingBox();
@@ -4013,12 +5144,13 @@ export function buildPostApocalypticWorld(
       const mesh = new THREE.Mesh(merged, mat);
       mesh.castShadow = !isSoftwareGl;
       mesh.receiveShadow = true;
+      tagChunkMesh(mesh, chunkKey, TERRAIN_CHUNK_SIZE * 0.95);
       worldGroup.add(mesh);
     }
     geos.forEach((g) => g.dispose());
   });
 
-  noShadowChunkBatches.forEach(({ mat, geos }) => {
+  noShadowChunkBatches.forEach(({ chunkKey, mat, geos }) => {
     const merged = mergeGeometries(geos, false);
     if (merged) {
       merged.computeBoundingBox();
@@ -4026,12 +5158,13 @@ export function buildPostApocalypticWorld(
       const mesh = new THREE.Mesh(merged, mat);
       mesh.castShadow = false;
       mesh.receiveShadow = true;
+      tagChunkMesh(mesh, chunkKey, TERRAIN_CHUNK_SIZE * 0.95);
       worldGroup.add(mesh);
     }
     geos.forEach((g) => g.dispose());
   });
 
-  if (weedMatrices.length > 0) {
+  if (weedBuckets.size > 0) {
     const weedPlaneA = new THREE.PlaneGeometry(0.95, 0.76);
     weedPlaneA.rotateY(Math.PI / 4);
     const weedPlaneB = new THREE.PlaneGeometry(0.95, 0.76);
@@ -4039,40 +5172,174 @@ export function buildPostApocalypticWorld(
     const weedGeo = mergeGeometries([weedPlaneA, weedPlaneB], false) ?? weedPlaneA;
     weedPlaneA.dispose();
     weedPlaneB.dispose();
-    // Create a local material instance sharing only the cached texture so rebuildWorld disposal leaves MaterialBank intact
-    const weedMat = new THREE.MeshStandardMaterial({
-      map: Materials.weedTuft.map,
-      alphaTest: 0.35,
-      side: THREE.DoubleSide,
-      roughness: 0.94,
-      envMapIntensity: 0.04,
+    weedBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const weedMat = new THREE.MeshStandardMaterial({
+        map: Materials.weedTuft.map,
+        alphaTest: 0.35,
+        side: THREE.DoubleSide,
+        roughness: 0.94,
+        envMapIntensity: 0.04,
+      });
+      applyWindSway(weedMat, Materials.windUniforms, { strength: 0.075, speed: 1.75, pinMode: 'bottom' });
+      const weedInst = new THREE.InstancedMesh(weedGeo.clone(), weedMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        weedInst.setMatrixAt(i, matrices[i]);
+        weedInst.setColorAt(i, colors[i]);
+      }
+      weedInst.instanceMatrix.needsUpdate = true;
+      if (weedInst.instanceColor) weedInst.instanceColor.needsUpdate = true;
+      weedInst.computeBoundingSphere();
+      weedInst.receiveShadow = true;
+      weedInst.userData.ignoreBullet = true;
+      weedInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      weedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(weedInst);
     });
-    const weedInst = new THREE.InstancedMesh(weedGeo, weedMat, weedMatrices.length);
-    for (let i = 0; i < weedMatrices.length; i++) {
-      weedInst.setMatrixAt(i, weedMatrices[i]);
-      weedInst.setColorAt(i, weedColors[i]);
-    }
-    weedInst.instanceMatrix.needsUpdate = true;
-    if (weedInst.instanceColor) weedInst.instanceColor.needsUpdate = true;
-    weedInst.computeBoundingSphere();
-    weedInst.receiveShadow = true;
-    weedInst.userData.ignoreBullet = true;
-    worldGroup.add(weedInst);
+    weedGeo.dispose();
   }
 
-  if (rubbleMatrices.length > 0) {
+  if (tallGrassBuckets.size > 0) {
+    const tgPlaneA = new THREE.PlaneGeometry(1.45, 1.35);
+    tgPlaneA.rotateY(Math.PI / 4);
+    const tgPlaneB = new THREE.PlaneGeometry(1.45, 1.35);
+    tgPlaneB.rotateY(-Math.PI / 4);
+    const tgGeo = mergeGeometries([tgPlaneA, tgPlaneB], false) ?? tgPlaneA;
+    tgPlaneA.dispose();
+    tgPlaneB.dispose();
+    tallGrassBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const tgMat = new THREE.MeshStandardMaterial({
+        map: Materials.tallGrassTuft.map,
+        alphaTest: 0.34,
+        side: THREE.DoubleSide,
+        roughness: 0.93,
+        envMapIntensity: 0.04,
+      });
+      applyWindSway(tgMat, Materials.windUniforms, { strength: 0.14, speed: 2.05, pinMode: 'bottom' });
+      const tallGrassInst = new THREE.InstancedMesh(tgGeo.clone(), tgMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        tallGrassInst.setMatrixAt(i, matrices[i]);
+        tallGrassInst.setColorAt(i, colors[i]);
+      }
+      tallGrassInst.instanceMatrix.needsUpdate = true;
+      if (tallGrassInst.instanceColor) tallGrassInst.instanceColor.needsUpdate = true;
+      tallGrassInst.computeBoundingSphere();
+      tallGrassInst.receiveShadow = true;
+      tallGrassInst.userData.ignoreBullet = true;
+      tallGrassInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      tallGrassInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(tallGrassInst);
+    });
+    tgGeo.dispose();
+  }
+
+  if (fernBuckets.size > 0) {
+    const fBladeA = new THREE.BoxGeometry(1.15, 0.12, 0.42);
+    fBladeA.rotateZ(0.28);
+    const fBladeB = new THREE.BoxGeometry(1.15, 0.12, 0.42);
+    fBladeB.rotateY(Math.PI / 2);
+    fBladeB.rotateX(0.28);
+    const fBladeC = new THREE.BoxGeometry(0.95, 0.12, 0.36);
+    fBladeC.rotateY(Math.PI / 4);
+    fBladeC.translate(0, 0.14, 0);
+    const fernGeo = mergeGeometries([fBladeA, fBladeB, fBladeC], false) ?? fBladeA;
+    fBladeA.dispose();
+    fBladeB.dispose();
+    fBladeC.dispose();
+    fernBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const fernMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.92,
+        envMapIntensity: 0.04,
+      });
+      applyWindSway(fernMat, Materials.windUniforms, { strength: 0.08, speed: 1.85, pinMode: 'bottom' });
+      const fernInst = new THREE.InstancedMesh(fernGeo.clone(), fernMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        fernInst.setMatrixAt(i, matrices[i]);
+        fernInst.setColorAt(i, colors[i]);
+      }
+      fernInst.instanceMatrix.needsUpdate = true;
+      if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
+      fernInst.computeBoundingSphere();
+      fernInst.receiveShadow = true;
+      fernInst.userData.ignoreBullet = true;
+      fernInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      fernInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(fernInst);
+    });
+    fernGeo.dispose();
+  }
+
+  if (mushroomBuckets.size > 0) {
+    const stem = new THREE.BoxGeometry(0.11, 0.16, 0.11);
+    const cap = new THREE.BoxGeometry(0.28, 0.12, 0.28);
+    cap.translate(0, 0.12, 0);
+    const mushGeo = mergeGeometries([stem, cap], false) ?? cap;
+    stem.dispose();
+    cap.dispose();
+    mushroomBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const mushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+      const mushInst = new THREE.InstancedMesh(mushGeo.clone(), mushMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        mushInst.setMatrixAt(i, matrices[i]);
+        mushInst.setColorAt(i, colors[i]);
+      }
+      mushInst.instanceMatrix.needsUpdate = true;
+      if (mushInst.instanceColor) mushInst.instanceColor.needsUpdate = true;
+      mushInst.computeBoundingSphere();
+      mushInst.receiveShadow = true;
+      mushInst.userData.ignoreBullet = true;
+      mushInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      mushInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(mushInst);
+    });
+    mushGeo.dispose();
+  }
+
+  if (cattailBuckets.size > 0) {
+    const stalk = new THREE.BoxGeometry(0.08, 1.55, 0.08);
+    const head = new THREE.BoxGeometry(0.16, 0.34, 0.16);
+    head.translate(0, 0.56, 0);
+    const reedGeo = mergeGeometries([stalk, head], false) ?? stalk;
+    stalk.dispose();
+    head.dispose();
+    cattailBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const reedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+      applyWindSway(reedMat, Materials.windUniforms, { strength: 0.11, speed: 1.9, pinMode: 'bottom' });
+      const reedInst = new THREE.InstancedMesh(reedGeo.clone(), reedMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        reedInst.setMatrixAt(i, matrices[i]);
+        reedInst.setColorAt(i, colors[i]);
+      }
+      reedInst.instanceMatrix.needsUpdate = true;
+      if (reedInst.instanceColor) reedInst.instanceColor.needsUpdate = true;
+      reedInst.computeBoundingSphere();
+      reedInst.receiveShadow = true;
+      reedInst.userData.ignoreBullet = true;
+      reedInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      reedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(reedInst);
+    });
+    reedGeo.dispose();
+  }
+
+  if (rubbleBuckets.size > 0) {
     const rubGeo = new THREE.BoxGeometry(1, 1, 1);
-    const rubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-    const rubInst = new THREE.InstancedMesh(rubGeo, rubMat, rubbleMatrices.length);
-    for (let i = 0; i < rubbleMatrices.length; i++) {
-      rubInst.setMatrixAt(i, rubbleMatrices[i]);
-      rubInst.setColorAt(i, rubbleColors[i]);
-    }
-    rubInst.instanceMatrix.needsUpdate = true;
-    if (rubInst.instanceColor) rubInst.instanceColor.needsUpdate = true;
-    rubInst.computeBoundingSphere();
-    rubInst.receiveShadow = true;
-    worldGroup.add(rubInst);
+    rubbleBuckets.forEach(({ cx, cz, matrices, colors }) => {
+      const rubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+      const rubInst = new THREE.InstancedMesh(rubGeo.clone(), rubMat, matrices.length);
+      for (let i = 0; i < matrices.length; i++) {
+        rubInst.setMatrixAt(i, matrices[i]);
+        rubInst.setColorAt(i, colors[i]);
+      }
+      rubInst.instanceMatrix.needsUpdate = true;
+      if (rubInst.instanceColor) rubInst.instanceColor.needsUpdate = true;
+      rubInst.computeBoundingSphere();
+      rubInst.receiveShadow = true;
+      rubInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
+      rubInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      worldGroup.add(rubInst);
+    });
+    rubGeo.dispose();
   }
 
   return {
@@ -4091,5 +5358,6 @@ export function buildPostApocalypticWorld(
     explosiveBarrels,
     undergroundZones,
     alarmZones,
+    animalSpawns,
   };
 }

@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import type { MaterialBank, ZombieAppearance } from './textures';
-import { LOOT_DEFINITIONS, type KeyId, type LootType, type WeaponId, type ZombieClass, type ZombieRig } from './types';
+import {
+  LOOT_DEFINITIONS,
+  type AnimalSpecies,
+  type KeyId,
+  type LootType,
+  type WeaponId,
+  type ZombieClass,
+  type ZombieRig,
+} from './types';
 
 export interface WeaponRefs {
   weaponPivot: THREE.Group;
@@ -667,4 +675,234 @@ export function createCampfireMesh(Materials: MaterialBank): { group: THREE.Grou
   group.add(log1, log2, flameMesh);
   return { group, flameMesh };
 }
+
+export interface AnimalRigResult {
+  root: THREE.Group;
+  headPivot?: THREE.Group;
+  tailPivot?: THREE.Group;
+  leftWingPivot?: THREE.Group;
+  rightWingPivot?: THREE.Group;
+  legPivots: THREE.Group[];
+}
+
+const ANIMAL_MATS = {
+  deerFur: new THREE.MeshStandardMaterial({ color: 0x9c6638, roughness: 0.90 }),
+  deerBelly: new THREE.MeshStandardMaterial({ color: 0xd8c3a2, roughness: 0.92 }),
+  deerAntler: new THREE.MeshStandardMaterial({ color: 0x4f3d2c, roughness: 0.85 }),
+  foxFur: new THREE.MeshStandardMaterial({ color: 0xd96b27, roughness: 0.88 }),
+  foxBelly: new THREE.MeshStandardMaterial({ color: 0xf3e8d8, roughness: 0.90 }),
+  darkFur: new THREE.MeshStandardMaterial({ color: 0x1e1917, roughness: 0.85 }),
+  rabbitFur: new THREE.MeshStandardMaterial({ color: 0xa89b8c, roughness: 0.92 }),
+  birdFeather: new THREE.MeshStandardMaterial({ color: 0x5d4430, roughness: 0.84 }),
+  birdWing: new THREE.MeshStandardMaterial({ color: 0x3f2d20, roughness: 0.86 }),
+  birdBeak: new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.65 }),
+};
+
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+
+function makeScaledBox(sx: number, sy: number, sz: number, mat: THREE.Material, castShadow: boolean): THREE.Mesh {
+  const m = new THREE.Mesh(UNIT_BOX, mat);
+  m.scale.set(sx, sy, sz);
+  m.castShadow = castShadow;
+  return m;
+}
+
+export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): AnimalRigResult {
+  const cast = !isSoftwareGl;
+  const root = new THREE.Group();
+  const legPivots: THREE.Group[] = [];
+
+  if (species === 'deer') {
+    const torso = makeScaledBox(0.56, 0.50, 1.12, ANIMAL_MATS.deerFur, cast);
+    torso.position.set(0, 0.84, 0);
+    const belly = makeScaledBox(0.46, 0.14, 0.96, ANIMAL_MATS.deerBelly, false);
+    belly.position.set(0, 0.60, 0);
+    root.add(torso, belly);
+
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 0.98, 0.46);
+    const neck = makeScaledBox(0.24, 0.46, 0.24, ANIMAL_MATS.deerFur, cast);
+    neck.position.set(0, 0.20, 0.08);
+    neck.rotation.x = 0.26;
+    const head = makeScaledBox(0.26, 0.24, 0.34, ANIMAL_MATS.deerFur, cast);
+    head.position.set(0, 0.45, 0.18);
+    const snout = makeScaledBox(0.16, 0.14, 0.18, ANIMAL_MATS.deerBelly, false);
+    snout.position.set(0, 0.41, 0.36);
+    const nose = makeScaledBox(0.08, 0.06, 0.05, ANIMAL_MATS.darkFur, false);
+    nose.position.set(0, 0.43, 0.45);
+    const eyeL = makeScaledBox(0.04, 0.05, 0.05, ANIMAL_MATS.darkFur, false);
+    eyeL.position.set(-0.12, 0.49, 0.26);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.12;
+    const earL = makeScaledBox(0.12, 0.08, 0.16, ANIMAL_MATS.deerFur, false);
+    earL.position.set(-0.15, 0.56, 0.06);
+    earL.rotation.z = 0.35;
+    const earR = earL.clone();
+    earR.position.x = 0.15;
+    earR.rotation.z = -0.35;
+    // Antlers
+    const antL = makeScaledBox(0.045, 0.30, 0.045, ANIMAL_MATS.deerAntler, cast);
+    antL.position.set(-0.08, 0.70, 0.14);
+    antL.rotation.z = 0.24;
+    const antLTip = makeScaledBox(0.04, 0.16, 0.04, ANIMAL_MATS.deerAntler, false);
+    antLTip.position.set(-0.16, 0.80, 0.18);
+    antLTip.rotation.set(0.4, 0, 0.5);
+    const antR = antL.clone();
+    antR.position.x = 0.08;
+    antR.rotation.z = -0.24;
+    const antRTip = antLTip.clone();
+    antRTip.position.x = 0.16;
+    antRTip.rotation.z = -0.5;
+    headPivot.add(neck, head, snout, nose, eyeL, eyeR, earL, earR, antL, antLTip, antR, antRTip);
+    root.add(headPivot);
+
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.96, -0.56);
+    const tail = makeScaledBox(0.12, 0.16, 0.14, ANIMAL_MATS.deerBelly, false);
+    tail.position.set(0, 0.02, -0.06);
+    tailPivot.add(tail);
+    root.add(tailPivot);
+
+    const legCoords: [number, number][] = [
+      [-0.19, 0.40],
+      [0.19, 0.40],
+      [-0.19, -0.40],
+      [0.19, -0.40],
+    ];
+    legCoords.forEach(([lx, lz]) => {
+      const lp = new THREE.Group();
+      lp.position.set(lx, 0.62, lz);
+      const leg = makeScaledBox(0.12, 0.54, 0.12, ANIMAL_MATS.deerFur, cast);
+      leg.position.y = -0.27;
+      const hoof = makeScaledBox(0.13, 0.08, 0.13, ANIMAL_MATS.darkFur, false);
+      hoof.position.y = -0.58;
+      lp.add(leg, hoof);
+      root.add(lp);
+      legPivots.push(lp);
+    });
+
+    return { root, headPivot, tailPivot, legPivots };
+  }
+
+  if (species === 'fox') {
+    const torso = makeScaledBox(0.32, 0.28, 0.64, ANIMAL_MATS.foxFur, cast);
+    torso.position.set(0, 0.40, 0);
+    const chest = makeScaledBox(0.28, 0.18, 0.22, ANIMAL_MATS.foxBelly, false);
+    chest.position.set(0, 0.36, 0.22);
+    root.add(torso, chest);
+
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 0.48, 0.30);
+    const head = makeScaledBox(0.26, 0.22, 0.26, ANIMAL_MATS.foxFur, cast);
+    head.position.set(0, 0.05, 0.10);
+    const snout = makeScaledBox(0.14, 0.11, 0.18, ANIMAL_MATS.foxFur, false);
+    snout.position.set(0, 0.0, 0.26);
+    const nose = makeScaledBox(0.06, 0.05, 0.04, ANIMAL_MATS.darkFur, false);
+    nose.position.set(0, 0.02, 0.35);
+    const earL = makeScaledBox(0.08, 0.12, 0.06, ANIMAL_MATS.foxFur, false);
+    earL.position.set(-0.08, 0.20, 0.06);
+    const earR = earL.clone();
+    earR.position.x = 0.08;
+    const eyeL = makeScaledBox(0.04, 0.04, 0.04, ANIMAL_MATS.darkFur, false);
+    eyeL.position.set(-0.11, 0.08, 0.20);
+    const eyeR = eyeL.clone();
+    eyeR.position.x = 0.11;
+    headPivot.add(head, snout, nose, earL, earR, eyeL, eyeR);
+    root.add(headPivot);
+
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.44, -0.32);
+    const tailBase = makeScaledBox(0.16, 0.16, 0.38, ANIMAL_MATS.foxFur, cast);
+    tailBase.position.set(0, 0.02, -0.18);
+    const tailTip = makeScaledBox(0.15, 0.15, 0.16, ANIMAL_MATS.foxBelly, false);
+    tailTip.position.set(0, 0.02, -0.44);
+    tailPivot.add(tailBase, tailTip);
+    root.add(tailPivot);
+
+    const legCoords: [number, number][] = [
+      [-0.11, 0.22],
+      [0.11, 0.22],
+      [-0.11, -0.22],
+      [0.11, -0.22],
+    ];
+    legCoords.forEach(([lx, lz]) => {
+      const lp = new THREE.Group();
+      lp.position.set(lx, 0.28, lz);
+      const leg = makeScaledBox(0.08, 0.20, 0.08, ANIMAL_MATS.foxFur, cast);
+      leg.position.y = -0.10;
+      const paw = makeScaledBox(0.085, 0.08, 0.09, ANIMAL_MATS.darkFur, false);
+      paw.position.y = -0.24;
+      lp.add(leg, paw);
+      root.add(lp);
+      legPivots.push(lp);
+    });
+
+    return { root, headPivot, tailPivot, legPivots };
+  }
+
+  if (species === 'rabbit') {
+    const body = makeScaledBox(0.24, 0.22, 0.34, ANIMAL_MATS.rabbitFur, cast);
+    body.position.set(0, 0.17, 0);
+    const tail = makeScaledBox(0.11, 0.11, 0.10, ANIMAL_MATS.foxBelly, false);
+    tail.position.set(0, 0.18, -0.20);
+    root.add(body, tail);
+
+    const headPivot = new THREE.Group();
+    headPivot.position.set(0, 0.24, 0.15);
+    const head = makeScaledBox(0.18, 0.16, 0.18, ANIMAL_MATS.rabbitFur, cast);
+    head.position.set(0, 0.04, 0.06);
+    const earL = makeScaledBox(0.05, 0.18, 0.05, ANIMAL_MATS.rabbitFur, false);
+    earL.position.set(-0.05, 0.20, 0.02);
+    earL.rotation.x = -0.15;
+    const earR = earL.clone();
+    earR.position.x = 0.05;
+    const nose = makeScaledBox(0.04, 0.04, 0.03, ANIMAL_MATS.darkFur, false);
+    nose.position.set(0, 0.03, 0.16);
+    headPivot.add(head, earL, earR, nose);
+    root.add(headPivot);
+
+    const legCoords: [number, number][] = [
+      [-0.08, 0.10],
+      [0.08, 0.10],
+      [-0.09, -0.10],
+      [0.09, -0.10],
+    ];
+    legCoords.forEach(([lx, lz], idx) => {
+      const lp = new THREE.Group();
+      lp.position.set(lx, 0.10, lz);
+      const leg = makeScaledBox(0.06, 0.10, idx >= 2 ? 0.12 : 0.07, ANIMAL_MATS.rabbitFur, false);
+      leg.position.y = -0.05;
+      lp.add(leg);
+      root.add(lp);
+      legPivots.push(lp);
+    });
+
+    return { root, headPivot, legPivots };
+  }
+
+  // Woodland hawk / bird
+  const body = makeScaledBox(0.22, 0.16, 0.44, ANIMAL_MATS.birdFeather, cast);
+  const head = makeScaledBox(0.15, 0.14, 0.16, ANIMAL_MATS.birdFeather, false);
+  head.position.set(0, 0.04, 0.26);
+  const beak = makeScaledBox(0.06, 0.05, 0.10, ANIMAL_MATS.birdBeak, false);
+  beak.position.set(0, 0.02, 0.37);
+  const tail = makeScaledBox(0.26, 0.04, 0.22, ANIMAL_MATS.birdWing, false);
+  tail.position.set(0, 0.01, -0.30);
+
+  const leftWingPivot = new THREE.Group();
+  leftWingPivot.position.set(-0.11, 0.04, 0.02);
+  const wingL = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, cast);
+  wingL.position.set(-0.28, 0, -0.02);
+  leftWingPivot.add(wingL);
+
+  const rightWingPivot = new THREE.Group();
+  rightWingPivot.position.set(0.11, 0.04, 0.02);
+  const wingR = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, cast);
+  wingR.position.set(0.28, 0, -0.02);
+  rightWingPivot.add(wingR);
+
+  root.add(body, head, beak, tail, leftWingPivot, rightWingPivot);
+  return { root, leftWingPivot, rightWingPivot, legPivots };
+}
+
 

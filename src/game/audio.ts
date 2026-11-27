@@ -11,10 +11,13 @@ export class SoundSystem {
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private staticGain: GainNode | null = null;
+  private creekGain: GainNode | null = null;
+  private creekFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private initialized = false;
   private staticBurstTimer = 4.5;
+  private forestBioTimer = 3.0;
   private gustTime = 0;
 
   public init(): void {
@@ -44,6 +47,7 @@ export class SoundSystem {
 
       this.startAmbientWind();
       this.startAmbientStatic();
+      this.startAmbientCreek();
       this.initialized = true;
     }
 
@@ -123,27 +127,155 @@ export class SoundSystem {
     src.start();
   }
 
-  public updateAmbient(dt: number, nightFactor: number, altitude: number, dangerNearby: boolean): void {
+  private startAmbientCreek(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    src.playbackRate.value = 1.25;
+
+    this.creekFilter = this.ctx.createBiquadFilter();
+    this.creekFilter.type = 'bandpass';
+    this.creekFilter.frequency.value = 880;
+    this.creekFilter.Q.value = 0.75;
+
+    this.creekGain = this.ctx.createGain();
+    this.creekGain.gain.value = 0;
+
+    src.connect(this.creekFilter);
+    this.creekFilter.connect(this.creekGain);
+    this.creekGain.connect(this.masterGain);
+    src.start();
+  }
+
+  public updateAmbient(
+    dt: number,
+    nightFactor: number,
+    altitude: number,
+    dangerNearby: boolean,
+    forestFactor = 0,
+    waterProximity = 0
+  ): void {
     if (!this.initialized || !this.ctx || !this.windFilter || !this.windGain || !this.staticGain || this.muted) return;
 
     this.gustTime += dt;
     const gust = 0.5 + 0.5 * Math.sin(this.gustTime * 0.37) * Math.cos(this.gustTime * 0.19);
     const heightBoost = Math.min(1.5, 1 + Math.max(0, altitude - 2) * 0.06);
     const nightBoost = 1 + nightFactor * 0.45;
+    const canopyDamp = 1 - forestFactor * 0.14;
 
     const now = this.ctx.currentTime;
-    this.windFilter.frequency.setTargetAtTime(190 + gust * 310 + nightFactor * 90, now, 0.25);
+    this.windFilter.frequency.setTargetAtTime((190 + gust * 310 + nightFactor * 90) * canopyDamp, now, 0.25);
     this.windGain.gain.setTargetAtTime((0.08 + gust * 0.14) * heightBoost * nightBoost, now, 0.25);
 
-    // Subtle static rises slightly when danger/night is near
-    const baseStatic = 0.015 + nightFactor * 0.02 + (dangerNearby ? 0.025 : 0);
+    if (this.creekGain && this.creekFilter) {
+      const targetWater = Math.max(0, Math.min(1, waterProximity)) * 0.19;
+      const babble = 720 + Math.sin(this.gustTime * 2.3) * 190 + waterProximity * 320;
+      this.creekFilter.frequency.setTargetAtTime(babble, now, 0.2);
+      this.creekGain.gain.setTargetAtTime(targetWater, now, 0.22);
+    }
+
+    // Subtle static rises slightly when danger/night is near (quieter deep in woods)
+    const baseStatic = (0.015 + nightFactor * 0.02 + (dangerNearby ? 0.025 : 0)) * (1 - forestFactor * 0.35);
     this.staticGain.gain.setTargetAtTime(baseStatic, now, 0.3);
 
     this.staticBurstTimer -= dt * (dangerNearby ? 1.8 : 1.0);
     if (this.staticBurstTimer <= 0) {
       this.staticBurstTimer = 7 + Math.random() * 11;
-      this.playRadioStaticBurst(dangerNearby ? 0.12 : 0.065);
+      this.playRadioStaticBurst(dangerNearby ? 0.12 : 0.055);
     }
+
+    if (forestFactor > 0.35) {
+      this.forestBioTimer -= dt * (0.65 + forestFactor * 0.55);
+      if (this.forestBioTimer <= 0) {
+        if (nightFactor < 0.48) {
+          this.playForestBird();
+          this.forestBioTimer = 3.4 + Math.random() * 5.2;
+        } else {
+          if (Math.random() < 0.72) {
+            this.playForestCrickets();
+            this.forestBioTimer = 2.6 + Math.random() * 4.0;
+          } else {
+            this.playOwlHoot();
+            this.forestBioTimer = 5.5 + Math.random() * 6.5;
+          }
+        }
+      }
+    }
+  }
+
+  private playForestBird(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = 2 + Math.floor(Math.random() * 3);
+    const baseFreq = 1950 + Math.random() * 1100;
+    for (let i = 0; i < notes; i++) {
+      const t0 = now + i * (0.09 + Math.random() * 0.05);
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      const fStart = baseFreq * (0.9 + Math.random() * 0.26);
+      const fEnd = fStart * (Math.random() > 0.4 ? 1.24 : 0.82);
+      osc.frequency.setValueAtTime(fStart, t0);
+      osc.frequency.exponentialRampToValueAtTime(fEnd, t0 + 0.075);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.028 + Math.random() * 0.018, t0 + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.085);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.09);
+    }
+  }
+
+  private playForestCrickets(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const pulses = 3 + Math.floor(Math.random() * 2);
+    const freq = 3900 + Math.random() * 450;
+    for (let i = 0; i < pulses; i++) {
+      const t0 = now + i * 0.055;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.014, t0 + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.04);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.045);
+    }
+  }
+
+  private playOwlHoot(): void {
+    if (this.muted || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    [0, 0.38].forEach((offset, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + offset;
+      const dur = idx === 0 ? 0.24 : 0.42;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(idx === 0 ? 390 : 355, t0);
+      osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 360 : 295, t0 + dur);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(0.032, t0 + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.02);
+    });
   }
 
   public playRadioStaticBurst(volume = 0.09): void {

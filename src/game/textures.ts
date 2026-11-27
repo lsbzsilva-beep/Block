@@ -142,12 +142,18 @@ export interface MaterialBank {
   modernGlass: THREE.MeshStandardMaterial;
   groceryShelf: THREE.MeshStandardMaterial;
   log: THREE.MeshStandardMaterial;
+  sequoiaBark: THREE.MeshStandardMaterial;
   leaves: THREE.MeshStandardMaterial;
   pineLeaves: THREE.MeshStandardMaterial;
+  sequoiaLeaves: THREE.MeshStandardMaterial;
   flowerGrass: THREE.MeshStandardMaterial;
   moss: THREE.MeshStandardMaterial;
   vine: THREE.MeshStandardMaterial;
   weedTuft: THREE.MeshStandardMaterial;
+  tallGrassTuft: THREE.MeshStandardMaterial;
+  riverBed: THREE.MeshStandardMaterial;
+  forestDirt: THREE.MeshStandardMaterial;
+  creekWater: THREE.MeshStandardMaterial;
   chainFence: THREE.MeshStandardMaterial;
   biohazardBanner: THREE.MeshStandardMaterial;
   highwaySign: THREE.MeshStandardMaterial;
@@ -891,6 +897,34 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     ),
   };
 
+  const sequoiaBarkPair = {
+    map: createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        const rng = createRng(449);
+        fillVoxelNoise(ctx, 32, 32, '#6d2d1d', 15, 449);
+        for (let c = 0; c < 32; c += 3) {
+          ctx.fillStyle = c % 6 === 0 ? '#471a10' : '#592316';
+          ctx.fillRect(c, 0, 1, 32);
+          ctx.fillStyle = '#8b3e28';
+          ctx.fillRect(c + 1, Math.floor(rng() * 10), 1, 16 + Math.floor(rng() * 12));
+        }
+      },
+      { maxAniso }
+    ),
+    bump: createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 168, 34, 448);
+        ctx.fillStyle = 'rgb(34,34,34)';
+        for (let c = 0; c < 32; c += 3) ctx.fillRect(c, 0, 1, 32);
+      },
+      { maxAniso, isBump: true }
+    ),
+  };
+
   const leavesTex = createVoxelTexture(
     32,
     32,
@@ -906,6 +940,13 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     32,
     32,
     (ctx) => noisePixel(ctx, 32, 32, ['#2d633a', '#234f2d', '#387848', '#1e4226'], 453),
+    { maxAniso }
+  );
+
+  const sequoiaLeavesTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => noisePixel(ctx, 32, 32, ['#1e5229', '#163e1f', '#286834', '#2e753b', '#1b4724'], 4531),
     { maxAniso }
   );
 
@@ -928,6 +969,50 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     32,
     (ctx) => noisePixel(ctx, 32, 32, ['#5b8738', '#4d752e', '#6c9943', '#7d9445'], 455),
     { maxAniso }
+  );
+
+  const riverBedTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(457);
+      noisePixel(ctx, 32, 32, ['#394240', '#2d3533', '#464f4b', '#323a37'], 457);
+      for (let i = 0; i < 28; i++) {
+        const px = Math.floor(rng() * 28);
+        const py = Math.floor(rng() * 28);
+        ctx.fillStyle = i % 3 === 0 ? '#5c6662' : i % 2 === 0 ? '#4d544f' : '#262d2b';
+        ctx.fillRect(px, py, 3, 2);
+      }
+    },
+    { maxAniso }
+  );
+
+  const forestDirtTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(458);
+      noisePixel(ctx, 32, 32, ['#4f3a26', '#42301f', '#5c452d', '#493725'], 458);
+      for (let i = 0; i < 22; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#435e28' : '#3a2818';
+        ctx.fillRect(Math.floor(rng() * 30), Math.floor(rng() * 30), 2, 2);
+      }
+    },
+    { maxAniso }
+  );
+
+  const creekWaterTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(462);
+      noisePixel(ctx, 32, 32, ['#1e6e82', '#268096', '#185b6e', '#2c8ea6'], 462);
+      for (let i = 0; i < 16; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#7dd3fc' : '#38bdf8';
+        ctx.fillRect(Math.floor(rng() * 26), Math.floor(rng() * 30), 5 + Math.floor(rng() * 4), 1);
+      }
+    },
+    { repeatX: 2, repeatY: 2, maxAniso }
   );
 
   const vineTex = createVoxelTexture(
@@ -969,6 +1054,28 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
           ctx.fillStyle = isTip ? '#8eb848' : i % 2 === 0 ? '#5b8730' : '#436922';
           ctx.fillRect(x, y, y > 22 ? 2 : 1, 1);
           if (rng() > 0.72) x += i % 2 === 0 ? 1 : -1;
+        }
+      });
+    },
+    { maxAniso }
+  );
+
+  // Dense wild forest tall grass reaching full height with richer meadow & reed hues
+  const tallGrassTuftTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(463);
+      ctx.clearRect(0, 0, 32, 32);
+      const blades = [1, 3, 5, 8, 10, 12, 15, 17, 19, 22, 24, 27, 29, 30];
+      blades.forEach((bx, i) => {
+        const h = 23 + Math.floor(rng() * 9);
+        let x = bx;
+        for (let y = 31; y >= 32 - h; y--) {
+          const isTip = y <= 36 - h;
+          ctx.fillStyle = isTip ? '#a3c94f' : i % 3 === 0 ? '#4e7d2a' : i % 2 === 0 ? '#3f6b22' : '#5e8c33';
+          ctx.fillRect(Math.max(0, Math.min(31, x)), y, y > 18 ? 2 : 1, 1);
+          if (rng() > 0.76) x += i % 2 === 0 ? 1 : -1;
         }
       });
     },
@@ -1489,6 +1596,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
       roughness: 0.97,
       metalness: 0,
       envMapIntensity: 0.05,
+      vertexColors: true,
     }),
     grassBlock: [
       new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.95, envMapIntensity: 0.05 }),
@@ -1746,10 +1854,25 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     }),
     groceryShelf: new THREE.MeshStandardMaterial({ map: groceryShelfTex, roughness: 0.78, envMapIntensity: 0.08, vertexColors: true }),
     log: new THREE.MeshStandardMaterial({ map: logPair.map, bumpMap: logPair.bump, bumpScale: 0.07, roughness: 0.95, envMapIntensity: 0.05, vertexColors: true }),
+    sequoiaBark: new THREE.MeshStandardMaterial({ map: sequoiaBarkPair.map, bumpMap: sequoiaBarkPair.bump, bumpScale: 0.09, roughness: 0.95, envMapIntensity: 0.05, vertexColors: true }),
     leaves: new THREE.MeshStandardMaterial({ map: leavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
     pineLeaves: new THREE.MeshStandardMaterial({ map: pineLeavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.92, envMapIntensity: 0.05, vertexColors: true }),
+    sequoiaLeaves: new THREE.MeshStandardMaterial({ map: sequoiaLeavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.91, envMapIntensity: 0.05, vertexColors: true }),
     flowerGrass: new THREE.MeshStandardMaterial({ map: flowerGrassTex, bumpMap: leavesBump, bumpScale: 0.05, roughness: 0.94, envMapIntensity: 0.05, vertexColors: true }),
     moss: new THREE.MeshStandardMaterial({ map: mossTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.96, envMapIntensity: 0.04, vertexColors: true }),
+    riverBed: new THREE.MeshStandardMaterial({ map: riverBedTex, bumpMap: stoneBump, bumpScale: 0.05, roughness: 0.88, envMapIntensity: 0.08, vertexColors: true }),
+    forestDirt: new THREE.MeshStandardMaterial({ map: forestDirtTex, bumpMap: dirtBumpTex, bumpScale: 0.05, roughness: 0.96, envMapIntensity: 0.04, vertexColors: true }),
+    creekWater: new THREE.MeshStandardMaterial({
+      map: creekWaterTex,
+      color: 0xffffff,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      roughness: 0.10,
+      metalness: 0.28,
+      envMapIntensity: 0.40,
+      depthWrite: false,
+    }),
     vine: new THREE.MeshStandardMaterial({
       map: vineTex,
       transparent: true,
@@ -1767,6 +1890,13 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
       alphaTest: 0.35,
       side: THREE.DoubleSide,
       roughness: 0.94,
+      envMapIntensity: 0.04,
+    }),
+    tallGrassTuft: new THREE.MeshStandardMaterial({
+      map: tallGrassTuftTex,
+      alphaTest: 0.34,
+      side: THREE.DoubleSide,
+      roughness: 0.93,
       envMapIntensity: 0.04,
     }),
     chainFence: new THREE.MeshStandardMaterial({
@@ -1971,10 +2101,43 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     windUniforms,
   };
 
-  // GPU wind-sway animation on hanging vines and tree foliage (grass stays completely static)
+  // GPU wind-sway animation on hanging vines, foliage, tall grass and shimmering creek water
   applyWindSway(materials.vine, windUniforms, { strength: 0.11, speed: 1.9, pinMode: 'top' });
   applyWindSway(materials.leaves, windUniforms, { strength: 0.055, speed: 1.45, pinMode: 'none' });
   applyWindSway(materials.pineLeaves, windUniforms, { strength: 0.05, speed: 1.4, pinMode: 'none' });
+  applyWindSway(materials.sequoiaLeaves, windUniforms, { strength: 0.045, speed: 1.32, pinMode: 'none' });
+  applyWindSway(materials.weedTuft, windUniforms, { strength: 0.075, speed: 1.75, pinMode: 'bottom' });
+  applyWindSway(materials.tallGrassTuft, windUniforms, { strength: 0.13, speed: 2.05, pinMode: 'bottom' });
+
+  materials.creekWater.customProgramCacheKey = () => 'creek_water_flow_v1';
+  materials.creekWater.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniforms.uTime;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      '#include <common>\nuniform float uWindTime;\nvarying vec3 vCreekWorldPos;'
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vec4 cWPos = modelMatrix * vec4(transformed, 1.0);
+      vCreekWorldPos = cWPos.xyz;
+      transformed.y += sin(uWindTime * 2.4 + cWPos.x * 0.55 + cWPos.z * 0.45) * 0.022;`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <common>',
+      '#include <common>\nuniform float uWindTime;\nvarying vec3 vCreekWorldPos;'
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#ifdef USE_MAP
+        vec2 flowUv = vMapUv + vec2(uWindTime * 0.14, sin(uWindTime * 0.8 + vCreekWorldPos.x * 0.25) * 0.04);
+        vec4 sampledDiffuseColor = texture2D( map, flowUv );
+        diffuseColor *= sampledDiffuseColor;
+      #endif
+      float shimmer = smoothstep(0.84, 0.98, sin(vCreekWorldPos.x * 0.9 - uWindTime * 2.6 + cos(vCreekWorldPos.z * 1.1)));
+      diffuseColor.rgb += vec3(0.18, 0.28, 0.34) * shimmer;`
+    );
+  };
 
   function makeZombieFace(skinPalette: string[], eyeColorHex: string): THREE.CanvasTexture {
     return createVoxelTexture(

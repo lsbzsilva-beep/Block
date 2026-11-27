@@ -8,6 +8,7 @@ import {
   Download,
   Droplets,
   Eraser,
+  Feather,
   Flame,
   Flashlight,
   Grid,
@@ -77,6 +78,7 @@ const INITIAL_HUD: HudSnapshot = {
   sprinting: false,
   ads: false,
   flashlightOn: false,
+  flyMode: false,
   hour: 17.4,
   day: 1,
   isNight: false,
@@ -780,6 +782,20 @@ export default function App() {
             <div className="flex items-start gap-1.5">
               <button
                 type="button"
+                {...tapHandlers(() => engineRef.current?.toggleFlyMode())}
+                className={`pointer-events-auto touch-none border rounded-sm px-2 py-2 flex items-center gap-1 text-[11px] font-bold cursor-pointer ${
+                  hud.flyMode
+                    ? 'bg-sky-700/90 hover:bg-sky-600 border-sky-300 text-white'
+                    : 'bg-black/60 hover:bg-black/85 border-stone-600/80 text-sky-200'
+                }`}
+                title="Alternar Modo Voo (H)"
+              >
+                <Feather className="w-4 h-4 text-sky-300" />
+                <span className="hidden sm:inline">{hud.flyMode ? 'Voando' : 'Voar'}</span>
+              </button>
+
+              <button
+                type="button"
                 {...tapHandlers(() => engineRef.current?.toggleDayNight())}
                 className={`pointer-events-auto touch-none border rounded-sm px-2 py-2 flex items-center gap-1 text-[11px] font-bold cursor-pointer ${
                   hud.isNight
@@ -858,8 +874,15 @@ export default function App() {
             </div>
           </div>
 
+          {/* Fly Mode Hint */}
+          {hud.flyMode && !banner && (
+            <div className="fixed top-[104px] sm:top-3 left-1/2 -translate-x-1/2 bg-sky-950/90 border border-sky-400/80 px-2.5 py-0.5 rounded-sm text-[11px] font-semibold text-sky-100 whitespace-nowrap shadow-md">
+              MODO VOO · [Espaço] Subir · [C/Ctrl] Descer · [Shift] Turbo · [H] Pousar
+            </div>
+          )}
+
           {/* Threat Alert */}
-          {hud.threatAlert && !banner && (
+          {hud.threatAlert && !banner && !hud.flyMode && (
             <div className="fixed top-[104px] sm:top-3 left-1/2 -translate-x-1/2 bg-red-950/85 border border-red-600/90 px-2.5 py-0.5 rounded-sm text-[11px] font-semibold text-red-200 whitespace-nowrap shadow-md">
               Perigo: {hud.threatAlert}
             </div>
@@ -1121,15 +1144,64 @@ export default function App() {
 
           {/* Mobile Right: ONLY 2 Clean Action Buttons (Jump + Shoot) + Clean Ammo Counter */}
           <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 flex flex-col items-end gap-3 pointer-events-auto">
-            {/* Jump Button */}
-            <button
-              type="button"
-              {...tapHandlers(() => engineRef.current?.jump())}
-              className="touch-none w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
-              title="Pular (Espaço)"
-            >
-              <span className="text-xs font-bold tracking-wide">PULAR</span>
-            </button>
+            {/* Jump or Fly Ascend/Descend Buttons */}
+            {hud.flyMode ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (engineRef.current) engineRef.current.input.flyDown = true;
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    if (engineRef.current) engineRef.current.input.flyDown = false;
+                  }}
+                  onPointerCancel={() => {
+                    if (engineRef.current) engineRef.current.input.flyDown = false;
+                  }}
+                  onPointerLeave={() => {
+                    if (engineRef.current) engineRef.current.input.flyDown = false;
+                  }}
+                  className="touch-none w-14 h-14 rounded-full bg-sky-900/75 hover:bg-sky-800 border-2 border-sky-300/80 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg"
+                  title="Descer (C / Ctrl)"
+                >
+                  <ChevronDown className="w-4 h-4 text-sky-200" />
+                  <span className="text-[10px] font-bold tracking-wide">DESCER</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    if (engineRef.current) engineRef.current.input.flyUp = true;
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    if (engineRef.current) engineRef.current.input.flyUp = false;
+                  }}
+                  onPointerCancel={() => {
+                    if (engineRef.current) engineRef.current.input.flyUp = false;
+                  }}
+                  onPointerLeave={() => {
+                    if (engineRef.current) engineRef.current.input.flyUp = false;
+                  }}
+                  className="touch-none w-14 h-14 rounded-full bg-sky-700/80 hover:bg-sky-600 border-2 border-sky-200 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg"
+                  title="Subir (Espaço)"
+                >
+                  <ChevronUp className="w-4 h-4 text-white" />
+                  <span className="text-[10px] font-bold tracking-wide">SUBIR</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                {...tapHandlers(() => engineRef.current?.jump())}
+                className="touch-none w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
+                title="Pular (Espaço)"
+              >
+                <span className="text-xs font-bold tracking-wide">PULAR</span>
+              </button>
+            )}
 
             <div className="flex items-end gap-3">
               {/* Compact Ammo Readout (tap to reload) */}
@@ -1408,7 +1480,7 @@ export default function App() {
               BlockCraft: Dead City
             </h1>
             <p className="text-stone-300 text-sm leading-relaxed mb-4">
-              Explore uma cidade devastada conectada por túnel de metrô subterrâneo, passarelas aéreas entre torres, floresta perimetral, bloqueios militares e zona de quarentena. Encontre novas armas, chaves de acesso, cofres blindados e fogueiras de abrigo.
+              Explore uma cidade devastada cercada por uma vasta floresta de secoias gigantes, grama alta, riacho com cachoeira e pontes, postos de vigia elevados, animais silvestres, túnel de metrô, passarelas aéreas e zona de quarentena.
             </p>
 
             <div className="bg-stone-950/80 border border-stone-800 rounded-lg p-3.5 mb-5 text-xs text-stone-300 space-y-1.5">
@@ -1416,7 +1488,7 @@ export default function App() {
               <div>· Aperte [E] (ou toque no botão) para pegar itens, chaves, armas, abrir portas, geladeiras, cofres e descansar em fogueiras.</div>
               <div>· Use [1-4] (ou os slots na tela) para alternar entre M4, Escopeta 12G, Rifle e Pé de Cabra (arromba portas!).</div>
               <div>· Cuidado com barris vermelhos explosivos e alarmes de carros/lojas que atraem zumbis próximos.</div>
-              <div>· PC: WASD mover, Click atirar, E interagir, R recarregar, 1-4 armas, B/I mochila, V empurrar, G granada, F lanterna, Q mirar.</div>
+              <div>· PC: WASD mover, Click atirar, E interagir, R recarregar, 1-4 armas, B/I mochila, V empurrar, G granada, F lanterna, Q mirar, H modo voar.</div>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5">
