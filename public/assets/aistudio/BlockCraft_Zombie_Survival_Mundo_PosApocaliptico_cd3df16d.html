@@ -1,0 +1,3410 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>BlockCraft: Open-World Zombie Survival 3D</title>
+    <!-- Tailwind CSS para UI limpa e responsiva -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Three.js r128 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- Fonte estilo pixel/arcade legível -->
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Inter:wght@600;800&display=swap" rel="stylesheet">
+    <style>
+        * {
+            box-sizing: border-box;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+            touch-action: none;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #1a202c;
+            font-family: 'Inter', sans-serif;
+        }
+        .font-pixel {
+            font-family: 'Press Start 2P', monospace;
+        }
+        #game-canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            display: block;
+            z-index: 1;
+        }
+        /* Controles Mobile e HUD */
+        #hud-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .interactive {
+            pointer-events: auto;
+        }
+        /* Botões estilo Voxel / Minecraft */
+        .mc-btn {
+            background: #7c7c7c;
+            border-top: 4px solid #b8b8b8;
+            border-left: 4px solid #b8b8b8;
+            border-right: 4px solid #424242;
+            border-bottom: 4px solid #424242;
+            color: #ffffff;
+            text-shadow: 2px 2px 0px #222;
+            transition: transform 0.05s ease, filter 0.1s ease;
+        }
+        .mc-btn:active, .mc-btn.active {
+            border-top: 4px solid #424242;
+            border-left: 4px solid #424242;
+            border-right: 4px solid #b8b8b8;
+            border-bottom: 4px solid #b8b8b8;
+            transform: scale(0.95);
+            filter: brightness(1.15);
+        }
+        .mc-btn-green {
+            background: #3c8527;
+            border-top: 4px solid #6bc349;
+            border-left: 4px solid #6bc349;
+            border-right: 4px solid #1e4d12;
+            border-bottom: 4px solid #1e4d12;
+        }
+        /* Botões táteis circulares/ergonômicos semitransparentes */
+        .touch-action-btn {
+            backdrop-filter: blur(4px);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45), inset 0 2px 4px rgba(255, 255, 255, 0.35);
+            transition: transform 0.06s ease, background-color 0.1s ease;
+        }
+        .touch-action-btn:active, .touch-action-btn.pressed {
+            transform: scale(0.91);
+        }
+        /* Analógico Virtual */
+        #joystick-zone {
+            position: fixed;
+            bottom: 24px;
+            left: 24px;
+            width: 140px;
+            height: 140px;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.12);
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            box-shadow: inset 0 0 15px rgba(0,0,0,0.3);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        #joystick-knob {
+            width: 58px;
+            height: 58px;
+            border-radius: 9999px;
+            background: rgba(255, 255, 255, 0.65);
+            border: 3px solid #ffffff;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+            transform: translate(0px, 0px);
+            pointer-events: none;
+        }
+        /* Flash de dano na tela */
+        #damage-vignette {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 8;
+            background: radial-gradient(circle, rgba(220, 38, 38, 0) 55%, rgba(220, 38, 38, 0.65) 100%);
+            opacity: 0;
+            transition: opacity 0.15s ease-out;
+        }
+        /* Flash de coleta de item */
+        #pickup-vignette {
+            position: fixed;
+            inset: 0;
+            pointer-events: none;
+            z-index: 8;
+            background: radial-gradient(circle, rgba(34, 197, 94, 0) 60%, rgba(34, 197, 94, 0.4) 100%);
+            opacity: 0;
+            transition: opacity 0.2s ease-out;
+        }
+        /* Mira central */
+        #crosshair {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 24px;
+            height: 24px;
+            pointer-events: none;
+            z-index: 9;
+            transition: opacity 0.15s ease;
+        }
+        .crosshair-line {
+            position: absolute;
+            background: rgba(255, 255, 255, 0.92);
+            box-shadow: 0 0 2px #000;
+            transition: transform 0.08s ease, background-color 0.08s ease;
+        }
+        /* Animação do marcador de acerto (hitmarker) */
+        .hit-active .crosshair-line {
+            background: #ef4444 !important;
+            transform: scale(1.35);
+        }
+        /* Radar Minimapa */
+        #minimap-container {
+            width: 92px;
+            height: 92px;
+            border-radius: 9999px;
+            border: 3px solid rgba(255, 255, 255, 0.45);
+            background: rgba(15, 23, 42, 0.82);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+            overflow: hidden;
+        }
+        @media (min-width: 640px) {
+            #minimap-container {
+                width: 112px;
+                height: 112px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Canvas Principal 3D -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Efeitos Visuais de Tela -->
+    <div id="damage-vignette"></div>
+    <div id="pickup-vignette"></div>
+
+    <!-- Mira Central -->
+    <div id="crosshair">
+        <div class="crosshair-line" style="top: 11px; left: 2px; width: 7px; height: 2px;"></div>
+        <div class="crosshair-line" style="top: 11px; right: 2px; width: 7px; height: 2px;"></div>
+        <div class="crosshair-line" style="left: 11px; top: 2px; width: 2px; height: 7px;"></div>
+        <div class="crosshair-line" style="left: 11px; bottom: 2px; width: 2px; height: 7px;"></div>
+        <div style="position: absolute; top: 11px; left: 11px; width: 2px; height: 2px; background: #fff;"></div>
+    </div>
+
+    <!-- Camada de HUD e Controles -->
+    <div id="hud-layer">
+        <!-- Barra Superior: Minimapa + Sobrevivência, Relógio Dia/Noite + Zona, Sucata/Pontos + Som -->
+        <div class="flex items-start justify-between p-2.5 sm:p-4 gap-2">
+            <!-- Esquerda: Minimapa Radar + Barras de Sobrevivência (Vida, Stamina, Fome, Sede) -->
+            <div class="flex items-start gap-2">
+                <div id="minimap-container" class="shrink-0">
+                    <canvas id="minimap-canvas" width="112" height="112" class="w-full h-full block"></canvas>
+                </div>
+
+                <div class="bg-black/70 border-2 border-stone-500 rounded-lg p-2 backdrop-blur-sm min-w-[148px] sm:min-w-[195px]">
+                    <!-- Vida -->
+                    <div class="flex items-center justify-between text-[10px] sm:text-xs font-extrabold text-red-400">
+                        <span>❤️ VIDA</span>
+                        <span id="hp-text" class="text-white">100</span>
+                    </div>
+                    <div class="w-full h-2.5 bg-stone-800 border border-stone-600 rounded-sm overflow-hidden p-0.5 mt-0.5">
+                        <div id="hp-bar" class="h-full bg-gradient-to-r from-red-600 to-emerald-500 transition-all duration-150" style="width: 100%;"></div>
+                    </div>
+
+                    <!-- Stamina -->
+                    <div class="w-full h-1.5 bg-stone-800 rounded-sm overflow-hidden mt-1">
+                        <div id="stamina-bar" class="h-full bg-amber-400 transition-all duration-100" style="width: 100%;"></div>
+                    </div>
+
+                    <!-- Fome e Sede lado a lado -->
+                    <div class="grid grid-cols-2 gap-1.5 mt-1.5">
+                        <div>
+                            <div class="flex justify-between text-[9px] font-bold text-orange-300">
+                                <span>🍖 FOME</span>
+                                <span id="hunger-text">100%</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-stone-800 rounded-sm overflow-hidden mt-0.5">
+                                <div id="hunger-bar" class="h-full bg-orange-500 transition-all duration-200" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div class="flex justify-between text-[9px] font-bold text-sky-300">
+                                <span>💧 SEDE</span>
+                                <span id="thirst-text">100%</span>
+                            </div>
+                            <div class="w-full h-1.5 bg-stone-800 rounded-sm overflow-hidden mt-0.5">
+                                <div id="thirst-bar" class="h-full bg-sky-400 transition-all duration-200" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Centro: Relógio 24h Dia/Noite, Dia Atual e Bairro/Zona -->
+            <div class="bg-black/70 border-2 border-stone-500 rounded-lg px-2.5 py-1.5 sm:px-3.5 sm:py-2 text-center backdrop-blur-sm">
+                <div class="flex items-center justify-center gap-1.5">
+                    <span id="time-icon" class="text-sm sm:text-base">☀️</span>
+                    <span id="clock-text" class="font-pixel text-[10px] sm:text-xs text-amber-300">08:00</span>
+                    <span class="text-[10px] font-extrabold text-emerald-400 bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-700" id="day-label">DIA 1</span>
+                </div>
+                <div id="zone-label" class="text-[10px] sm:text-xs font-bold text-stone-200 mt-1 truncate max-w-[140px] sm:max-w-[210px]">
+                    Praça Central
+                </div>
+            </div>
+
+            <!-- Direita: Sucata (Scrap), Zumbis Abatidos e Som -->
+            <div class="flex items-start gap-1.5 sm:gap-2">
+                <div class="bg-black/70 border-2 border-stone-500 rounded-lg p-1.5 sm:p-2 text-right backdrop-blur-sm">
+                    <div class="text-[10px] sm:text-xs font-bold text-amber-300 flex items-center justify-end gap-1">
+                        <span>⚙️</span> <span id="scrap-text">0</span>
+                    </div>
+                    <div class="text-[10px] sm:text-xs font-bold text-red-400 flex items-center justify-end gap-1 mt-0.5">
+                        <span>💀</span> <span id="kills-text">0</span>
+                    </div>
+                </div>
+                <button id="mute-btn" class="interactive bg-black/70 border-2 border-stone-500 rounded-lg p-2 text-white text-sm sm:text-base active:scale-95" title="Alternar Som">
+                    🔊
+                </button>
+            </div>
+        </div>
+
+        <!-- Banner Central de Notificações (Eventos, Coletas, Noite) -->
+        <div id="center-banner" class="fixed top-24 left-1/2 -translate-x-1/2 pointer-events-none text-center transition-opacity duration-300 opacity-0 z-20">
+            <div id="banner-title" class="font-pixel text-sm sm:text-lg text-amber-300 drop-shadow-[0_3px_3px_rgba(0,0,0,0.9)]">
+                DIA 1 • 08:00
+            </div>
+            <div id="banner-sub" class="text-xs sm:text-sm font-bold text-white bg-black/75 border border-stone-600 px-3 py-1 rounded mt-1">
+                Explore a cidade e colete suprimentos!
+            </div>
+        </div>
+
+        <!-- Botão Contextual de Interação (Bancada / Posto Seguro / Suprimentos) -->
+        <div id="interact-prompt" class="fixed bottom-44 left-1/2 -translate-x-1/2 hidden interactive z-20">
+            <button id="btn-interact" class="mc-btn mc-btn-green px-4 py-2.5 rounded-xl font-extrabold text-xs sm:text-sm shadow-2xl flex items-center gap-2 animate-bounce">
+                <span id="interact-icon">🛠️</span>
+                <span id="interact-label">BANCADA DE SOBREVIVÊNCIA</span>
+            </button>
+        </div>
+
+        <!-- Modal da Bancada / Abrigo Seguro (Crafting & Descanso até Amanhecer) -->
+        <div id="workbench-modal" class="fixed inset-0 z-30 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4 interactive">
+            <div class="bg-stone-800 border-4 border-amber-500 rounded-xl max-w-md w-full p-5 text-white shadow-2xl">
+                <div class="flex items-center justify-between border-b border-stone-600 pb-3 mb-4">
+                    <div>
+                        <h3 class="font-pixel text-sm sm:text-base text-amber-300">POSTO DE SOBREVIVÊNCIA</h3>
+                        <p class="text-xs text-stone-300 mt-1">Sucata disponível: <span id="wb-scrap" class="font-bold text-amber-400">0</span> ⚙️</p>
+                    </div>
+                    <button id="wb-close" class="bg-red-600 hover:bg-red-500 text-white font-bold px-3 py-1.5 rounded-lg text-xs">✕ FECHAR</button>
+                </div>
+
+                <div class="space-y-2.5 text-xs sm:text-sm">
+                    <button id="craft-ammo" class="w-full bg-stone-700 hover:bg-stone-600 border-2 border-stone-500 rounded-lg p-3 flex items-center justify-between text-left active:scale-98">
+                        <div>
+                            <div class="font-bold text-amber-300">🔫 Fabricar Munição (+60 balas)</div>
+                            <div class="text-[11px] text-stone-300">Reabastece sua reserva tática</div>
+                        </div>
+                        <span class="bg-stone-900 px-2.5 py-1 rounded font-bold text-amber-400">2 ⚙️</span>
+                    </button>
+
+                    <button id="craft-medkit" class="w-full bg-stone-700 hover:bg-stone-600 border-2 border-stone-500 rounded-lg p-3 flex items-center justify-between text-left active:scale-98">
+                        <div>
+                            <div class="font-bold text-emerald-400">🩹 Kit Médico & Ração (+50 Vida/Fome/Sede)</div>
+                            <div class="text-[11px] text-stone-300">Recupera saúde e energia vital</div>
+                        </div>
+                        <span class="bg-stone-900 px-2.5 py-1 rounded font-bold text-amber-400">3 ⚙️</span>
+                    </button>
+
+                    <button id="craft-upgrade" class="w-full bg-stone-700 hover:bg-stone-600 border-2 border-stone-500 rounded-lg p-3 flex items-center justify-between text-left active:scale-98">
+                        <div>
+                            <div class="font-bold text-purple-300">⚡ Melhorar Carabina M4 (Nível <span id="wb-gun-lvl">1</span>)</div>
+                            <div class="text-[11px] text-stone-300">+20% Dano e +5 Capacidade do Pente</div>
+                        </div>
+                        <span id="wb-upg-cost" class="bg-stone-900 px-2.5 py-1 rounded font-bold text-amber-400">5 ⚙️</span>
+                    </button>
+
+                    <button id="wb-sleep" class="w-full bg-sky-800 hover:bg-sky-700 border-2 border-sky-400 rounded-lg p-3 flex items-center justify-between text-left active:scale-98">
+                        <div>
+                            <div class="font-bold text-sky-200">⛺ Descansar até o Amanhecer (06:30)</div>
+                            <div class="text-[11px] text-sky-100">Avança a noite e restaura Stamina</div>
+                        </div>
+                        <span class="bg-sky-950 px-2.5 py-1 rounded font-bold text-sky-300">GRÁTIS</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mostrador de Munição (Acima dos botões direitos) -->
+        <div class="fixed bottom-[198px] sm:bottom-[220px] right-3 sm:right-6 bg-black/70 border-2 border-stone-500 rounded-lg px-3 py-1.5 text-right backdrop-blur-sm">
+            <div class="text-[9px] sm:text-[10px] font-bold text-stone-400 uppercase tracking-wider" id="weapon-name">CARABINA M4 • NV.1</div>
+            <div class="flex items-baseline justify-end gap-1">
+                <span id="ammo-clip" class="font-pixel text-sm sm:text-lg text-white">30</span>
+                <span class="text-xs sm:text-sm text-stone-400 font-bold">/ <span id="ammo-reserve">120</span></span>
+            </div>
+            <div id="reload-hint" class="text-[9px] font-bold text-amber-400 hidden animate-pulse">RECARREGANDO...</div>
+        </div>
+
+        <!-- Analógico Virtual (Canto Inferior Esquerdo) -->
+        <div id="joystick-zone" class="interactive">
+            <div id="joystick-knob"></div>
+        </div>
+
+        <!-- Botões de Ação Mobile (Canto Inferior Direito - Ergonômicos) -->
+        <div class="fixed bottom-3.5 right-3.5 sm:bottom-6 sm:right-6 flex items-end gap-2 sm:gap-3.5 interactive">
+            <!-- Coluna Secundária: Lanterna, Mirar (ADS), Recarregar, Correr, Pular -->
+            <div class="flex flex-col gap-2 sm:gap-2.5 items-end">
+                <div class="flex gap-1.5 sm:gap-2.5">
+                    <!-- Botão Lanterna Tática -->
+                    <button id="btn-flashlight" class="touch-action-btn w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-yellow-600/80 border-2 border-yellow-200 flex flex-col items-center justify-center text-white shadow-lg">
+                        <span class="text-base sm:text-lg leading-none">🔦</span>
+                        <span class="text-[8px] sm:text-[9px] font-extrabold mt-0.5">LUZ</span>
+                    </button>
+
+                    <!-- Botão Mirar (ADS / Zoom Holográfico) -->
+                    <button id="btn-ads" class="touch-action-btn w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-purple-600/80 border-2 border-purple-300 flex flex-col items-center justify-center text-white shadow-lg">
+                        <span class="text-base sm:text-lg leading-none">🎯</span>
+                        <span class="text-[8px] sm:text-[9px] font-extrabold mt-0.5">MIRAR</span>
+                    </button>
+
+                    <!-- Botão Recarregar -->
+                    <button id="btn-reload" class="touch-action-btn w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-amber-600/80 border-2 border-amber-300 flex flex-col items-center justify-center text-white shadow-lg">
+                        <span class="text-base sm:text-lg leading-none">🔄</span>
+                        <span class="text-[8px] sm:text-[9px] font-extrabold mt-0.5">RECAR.</span>
+                    </button>
+                </div>
+
+                <div class="flex gap-2 sm:gap-2.5">
+                    <!-- Botão Correr (Toggle) -->
+                    <button id="btn-sprint" class="touch-action-btn w-13 h-13 sm:w-15 sm:h-15 p-2.5 rounded-full bg-sky-600/80 border-2 border-sky-300 flex flex-col items-center justify-center text-white shadow-lg">
+                        <span class="text-base sm:text-lg leading-none">⚡</span>
+                        <span class="text-[8px] sm:text-[9px] font-extrabold mt-0.5">CORRER</span>
+                    </button>
+
+                    <!-- Botão Pular -->
+                    <button id="btn-jump" class="touch-action-btn w-13 h-13 sm:w-15 sm:h-15 p-2.5 rounded-full bg-emerald-600/80 border-2 border-emerald-300 flex flex-col items-center justify-center text-white shadow-lg">
+                        <span class="text-base sm:text-lg leading-none">⬆️</span>
+                        <span class="text-[8px] sm:text-[9px] font-extrabold mt-0.5">PULAR</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Botão Principal Gigante: ATIRAR -->
+            <button id="btn-shoot" class="touch-action-btn w-22 h-22 sm:w-28 sm:h-28 p-4 rounded-full bg-gradient-to-br from-red-500/90 to-orange-600/90 border-4 border-amber-200 flex flex-col items-center justify-center text-white shadow-2xl">
+                <span class="text-3xl sm:text-4xl leading-none">🔥</span>
+                <span class="text-[11px] sm:text-sm font-black tracking-wider mt-1">ATIRAR</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Tela Inicial (Menu) -->
+    <div id="start-screen" class="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
+        <div class="bg-stone-800/95 border-4 border-stone-500 rounded-xl max-w-md w-full p-5 sm:p-6 text-center shadow-2xl">
+            <div class="inline-block bg-emerald-700 border-2 border-emerald-400 px-3 py-1 rounded text-[11px] font-bold text-white mb-2.5">
+                CIDADE ABERTA 280×280 • CICLO DIA & NOITE
+            </div>
+            <h1 class="font-pixel text-lg sm:text-2xl text-amber-300 leading-relaxed mb-2 drop-shadow-[0_3px_0_#000]">
+                BLOCKCRAFT<br><span class="text-red-400 text-base sm:text-xl">CITY SURVIVAL 3D</span>
+            </h1>
+            <p class="text-stone-300 text-xs sm:text-sm mb-4 leading-relaxed">
+                Explore uma cidade em ruínas: prédios danificados, casas saqueadas, ônibus abandonados, carros enferrujados e ruas tomadas pelo mato. Enfrente hordas de zumbis e procure suprimentos para sobreviver!
+            </p>
+
+            <div class="bg-stone-900/85 rounded-lg p-3 mb-4 text-left text-xs text-stone-300 space-y-1 border border-stone-700">
+                <div class="font-bold text-amber-300 mb-1">🧭 Sobrevivência & Controles:</div>
+                <div>• <b>Exploração:</b> Suba escadas até os telhados e saqueie prateleiras</div>
+                <div>• <b>Ciclo Dia/Noite:</b> Postes acendem à noite; use 🔦 <b>LUZ</b> (tecla <span class="text-white">F</span>)</div>
+                <div>• <b>Posto Seguro:</b> Na Praça Central, fabrique itens ou descanse</div>
+            </div>
+
+            <button id="start-btn" class="mc-btn mc-btn-green w-full py-3.5 rounded-lg font-pixel text-xs sm:text-base cursor-pointer">
+                ▶ EXPLORAR CIDADE
+            </button>
+        </div>
+    </div>
+
+    <!-- Tela de Game Over -->
+    <div id="gameover-screen" class="fixed inset-0 z-30 hidden items-center justify-center bg-red-950/85 backdrop-blur-md p-4">
+        <div class="bg-stone-900 border-4 border-red-600 rounded-xl max-w-md w-full p-6 text-center shadow-2xl">
+            <h2 class="font-pixel text-xl sm:text-3xl text-red-500 mb-2 drop-shadow-[0_3px_0_#000]">
+                VOCÊ NÃO SOBREVIVEU!
+            </h2>
+            <p id="death-reason" class="text-stone-300 text-xs sm:text-sm mb-5">Os infectados cercaram você na cidade...</p>
+
+            <div class="grid grid-cols-2 gap-3 mb-6">
+                <div class="bg-stone-800 border border-stone-700 rounded-lg p-3">
+                    <div class="text-[11px] text-stone-400 font-bold">DIAS SOBREVIVIDOS</div>
+                    <div id="final-days" class="font-pixel text-lg text-emerald-400 mt-1">1</div>
+                </div>
+                <div class="bg-stone-800 border border-stone-700 rounded-lg p-3">
+                    <div class="text-[11px] text-stone-400 font-bold">ZUMBIS ABATIDOS</div>
+                    <div id="final-kills" class="font-pixel text-lg text-amber-300 mt-1">0</div>
+                </div>
+            </div>
+
+            <button id="restart-btn" class="mc-btn mc-btn-green w-full py-4 rounded-lg font-pixel text-xs sm:text-base cursor-pointer">
+                ↻ RENASCER NA CIDADE
+            </button>
+        </div>
+    </div>
+
+    <script>
+    /**
+     * ============================================================================
+     * BLOCKCRAFT: OPEN-WORLD ZOMBIE SURVIVAL 3D
+     * Cidade aberta 280x280 com prédios multi-andares, Supermercado Block Mart,
+     * Delegacia/Clínica, Ciclo Dinâmico Dia/Noite, Lanterna Tática, Fome/Sede
+     * e Bancada de Sobrevivência.
+     * ============================================================================
+     */
+
+    // ----------------------------------------------------------------------------
+    // 1. SINTETIZADOR DE ÁUDIO (WEB AUDIO API - SEM ARQUIVOS EXTERNOS)
+    // ----------------------------------------------------------------------------
+    class SoundSystem {
+        constructor() {
+            this.ctx = null;
+            this.muted = false;
+        }
+
+        init() {
+            if (!this.ctx) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                    this.ctx = new AudioCtx();
+                }
+            }
+            if (this.ctx && this.ctx.state === 'suspended') {
+                this.ctx.resume();
+            }
+        }
+
+        toggleMute() {
+            this.muted = !this.muted;
+            return this.muted;
+        }
+
+        playShoot() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+
+            const bufferSize = this.ctx.sampleRate * 0.14;
+            const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) {
+                data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (this.ctx.sampleRate * 0.035));
+            }
+            const noise = this.ctx.createBufferSource();
+            noise.buffer = buffer;
+
+            const filter = this.ctx.createBiquadFilter();
+            filter.type = 'lowpass';
+            filter.frequency.setValueAtTime(2400, now);
+            filter.frequency.exponentialRampToValueAtTime(320, now + 0.14);
+
+            const gain = this.ctx.createGain();
+            gain.gain.setValueAtTime(0.42, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+
+            noise.connect(filter);
+            filter.connect(gain);
+            gain.connect(this.ctx.destination);
+            noise.start(now);
+
+            const osc = this.ctx.createOscillator();
+            const oscGain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(160, now);
+            osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+            oscGain.gain.setValueAtTime(0.32, now);
+            oscGain.gain.exponentialRampToValueAtTime(0.01, now + 0.09);
+
+            osc.connect(oscGain);
+            oscGain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.09);
+        }
+
+        playEmpty() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(800, now);
+            osc.frequency.setValueAtTime(500, now + 0.03);
+            gain.gain.setValueAtTime(0.15, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.06);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.06);
+        }
+
+        playClick() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(950, now);
+            gain.gain.setValueAtTime(0.12, now);
+            gain.gain.exponentialRampToValueAtTime(0.005, now + 0.04);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.04);
+        }
+
+        playReload() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            [0, 0.35].forEach((offset, idx) => {
+                const osc = this.ctx.createOscillator();
+                const gain = this.ctx.createGain();
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(idx === 0 ? 420 : 620, now + offset);
+                osc.frequency.exponentialRampToValueAtTime(idx === 0 ? 280 : 880, now + offset + 0.12);
+                gain.gain.setValueAtTime(0.2, now + offset);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + offset + 0.12);
+                osc.connect(gain);
+                gain.connect(this.ctx.destination);
+                osc.start(now + offset);
+                osc.stop(now + offset + 0.12);
+            });
+        }
+
+        playZombieHit() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(140, now);
+            osc.frequency.linearRampToValueAtTime(75, now + 0.15);
+            gain.gain.setValueAtTime(0.25, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.15);
+        }
+
+        playZombieGroan() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sawtooth';
+            const baseFreq = 72 + Math.random() * 25;
+            osc.frequency.setValueAtTime(baseFreq, now);
+            osc.frequency.linearRampToValueAtTime(baseFreq * 0.72, now + 0.45);
+            gain.gain.setValueAtTime(0.01, now);
+            gain.gain.linearRampToValueAtTime(0.13, now + 0.1);
+            gain.gain.exponentialRampToValueAtTime(0.005, now + 0.45);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.45);
+        }
+
+        playPlayerHurt() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'square';
+            osc.frequency.setValueAtTime(190, now);
+            osc.frequency.exponentialRampToValueAtTime(65, now + 0.22);
+            gain.gain.setValueAtTime(0.3, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.22);
+        }
+
+        playPickup() {
+            if (this.muted || !this.ctx) return;
+            const now = this.ctx.currentTime;
+            const osc = this.ctx.createOscillator();
+            const gain = this.ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(520, now);
+            osc.frequency.setValueAtTime(780, now + 0.08);
+            gain.gain.setValueAtTime(0.22, now);
+            gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start(now);
+            osc.stop(now + 0.2);
+        }
+    }
+
+    const sound = new SoundSystem();
+
+    // ----------------------------------------------------------------------------
+    // 2. GERADOR DE TEXTURAS PROCEDURAIS PIXEL-ART (ESTILO MINECRAFT 16x16)
+    // ----------------------------------------------------------------------------
+    function createPixelTexture(drawFn, repeatX = 1, repeatY = 1) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 16;
+        const ctx = canvas.getContext('2d');
+        drawFn(ctx);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestFilter;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(repeatX, repeatY);
+        return tex;
+    }
+
+    function noisePixel(ctx, colors, density = 1) {
+        for (let y = 0; y < 16; y++) {
+            for (let x = 0; x < 16; x++) {
+                if (Math.random() <= density) {
+                    ctx.fillStyle = colors[Math.floor(Math.random() * colors.length)];
+                    ctx.fillRect(x, y, 1, 1);
+                }
+            }
+        }
+    }
+
+    const Materials = {};
+    const ZombieArchetypes = [];
+
+    function initMaterials() {
+        const grassTopTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#559e34', '#4d912e', '#62b03e', '#458328']);
+            ctx.fillStyle = '#74c44d';
+            ctx.fillRect(3, 4, 1, 1);
+            ctx.fillRect(11, 12, 1, 1);
+        }, 140, 140);
+
+        const grassSideTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#79553a', '#6b4a32', '#866043', '#5c3f2a']);
+            for (let x = 0; x < 16; x++) {
+                const h = 3 + Math.floor(Math.random() * 3);
+                for (let y = 0; y < h; y++) {
+                    ctx.fillStyle = Math.random() > 0.4 ? '#559e34' : '#468728';
+                    ctx.fillRect(x, y, 1, 1);
+                }
+            }
+        });
+
+        const dirtTex = createPixelTexture((ctx) => noisePixel(ctx, ['#79553a', '#6b4a32', '#866043']));
+        const stoneTex = createPixelTexture((ctx) => noisePixel(ctx, ['#7d828a', '#6c7078', '#8e939c', '#5c6066']));
+        const asphaltTex = createPixelTexture((ctx) => noisePixel(ctx, ['#2f3338', '#272a2e', '#373b40', '#202226']));
+
+        const roadStripeTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#2f3338', '#272a2e']);
+            ctx.fillStyle = '#eab308';
+            ctx.fillRect(6, 2, 4, 12);
+        });
+
+        const crosswalkTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#2f3338', '#272a2e']);
+            ctx.fillStyle = '#f3f4f6';
+            ctx.fillRect(2, 1, 12, 5);
+            ctx.fillRect(2, 10, 12, 5);
+        });
+
+        const sidewalkTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#9ca3af', '#8e96a3', '#a8b0bc']);
+            ctx.fillStyle = '#6b7280';
+            ctx.fillRect(0, 0, 16, 1);
+            ctx.fillRect(0, 8, 16, 1);
+            ctx.fillRect(0, 0, 1, 8);
+            ctx.fillRect(8, 8, 1, 8);
+        });
+
+        // Piso xadrez de supermercado / delegacia
+        const tileFloorTex = createPixelTexture((ctx) => {
+            for (let y = 0; y < 16; y += 4) {
+                for (let x = 0; x < 16; x += 4) {
+                    const even = ((x + y) / 4) % 2 === 0;
+                    ctx.fillStyle = even ? '#e2e8f0' : '#94a3b8';
+                    ctx.fillRect(x, y, 4, 4);
+                }
+            }
+        }, 4, 4);
+
+        const brickTex = createPixelTexture((ctx) => {
+            ctx.fillStyle = '#b8b2a6';
+            ctx.fillRect(0, 0, 16, 16);
+            const brickColors = ['#9e4332', '#8c3929', '#ad4c3a'];
+            for (let row = 0; row < 4; row++) {
+                const y = row * 4;
+                const offset = (row % 2) * 4;
+                for (let col = -1; col < 3; col++) {
+                    const x = col * 8 + offset;
+                    ctx.fillStyle = brickColors[(row + col + 4) % brickColors.length];
+                    ctx.fillRect(x + 1, y + 1, 7, 3);
+                }
+            }
+        });
+
+        const woodPlankTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#b48a4e', '#a37b42', '#c29758']);
+            ctx.fillStyle = '#7c5b2d';
+            ctx.fillRect(0, 3, 16, 1);
+            ctx.fillRect(0, 7, 16, 1);
+            ctx.fillRect(0, 11, 16, 1);
+            ctx.fillRect(0, 15, 16, 1);
+        });
+
+        const darkWoodTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#6b4827', '#593b1f', '#7a532e']);
+            ctx.fillStyle = '#3d2712';
+            ctx.fillRect(0, 3, 16, 1);
+            ctx.fillRect(0, 7, 16, 1);
+            ctx.fillRect(0, 11, 16, 1);
+            ctx.fillRect(0, 15, 16, 1);
+        });
+
+        const whiteConcreteTex = createPixelTexture((ctx) => noisePixel(ctx, ['#e5e7eb', '#d1d5db', '#f3f4f6']));
+        const beigeConcreteTex = createPixelTexture((ctx) => noisePixel(ctx, ['#e7d8c1', '#d9c7ad', '#efe3d1']));
+        const blueWallTex = createPixelTexture((ctx) => noisePixel(ctx, ['#1e3a8a', '#1d4ed8', '#172554']));
+
+        const cobbleTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#787c82', '#64686e', '#8c9096', '#52555a']);
+            ctx.fillStyle = '#484b50';
+            for (let i = 0; i < 16; i += 4) {
+                ctx.fillRect(i, (i * 3) % 16, 3, 1);
+                ctx.fillRect((i * 2) % 16, i, 1, 3);
+            }
+        });
+
+        const roofTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#7c3626', '#692b1d', '#8f412f']);
+            ctx.fillStyle = '#471a10';
+            for (let y = 0; y < 16; y += 4) ctx.fillRect(0, y, 16, 1);
+        });
+
+        const slateRoofTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#334155', '#1e293b', '#475569']);
+            ctx.fillStyle = '#0f172a';
+            for (let y = 0; y < 16; y += 4) ctx.fillRect(0, y, 16, 1);
+        });
+
+        const windowTex = createPixelTexture((ctx) => {
+            ctx.fillStyle = '#4b3621';
+            ctx.fillRect(0, 0, 16, 16);
+            ctx.fillStyle = '#bae6fd';
+            ctx.fillRect(2, 2, 12, 12);
+            ctx.fillStyle = '#4b3621';
+            ctx.fillRect(7, 2, 2, 12);
+            ctx.fillRect(2, 7, 12, 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(3, 3, 3, 2);
+        });
+
+        const modernGlassTex = createPixelTexture((ctx) => {
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(0, 0, 16, 16);
+            ctx.fillStyle = '#7dd3fc';
+            ctx.fillRect(1, 1, 14, 14);
+            ctx.fillStyle = '#e0f2fe';
+            ctx.fillRect(2, 2, 4, 2);
+        });
+
+        // Gôndola de Supermercado com Produtos Coloridos
+        const groceryShelfTex = createPixelTexture((ctx) => {
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(0, 0, 16, 16);
+            const colors = ['#ef4444', '#facc15', '#22c55e', '#3b82f6', '#f97316', '#a855f7'];
+            [1, 6, 11].forEach((rowY) => {
+                ctx.fillStyle = '#94a3b8';
+                ctx.fillRect(0, rowY + 3, 16, 1);
+                for (let x = 1; x < 15; x += 3) {
+                    ctx.fillStyle = colors[(x + rowY) % colors.length];
+                    ctx.fillRect(x, rowY, 2, 3);
+                }
+            });
+        });
+
+        const logTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#5c4328', '#4d3720', '#6b4f30']);
+            ctx.fillStyle = '#3b2917';
+            for (let x = 2; x < 16; x += 4) ctx.fillRect(x, 0, 1, 16);
+        });
+        const leavesTex = createPixelTexture((ctx) => noisePixel(ctx, ['#2f7d24', '#24631b', '#3b962e']));
+        const pineLeavesTex = createPixelTexture((ctx) => noisePixel(ctx, ['#1b4d2e', '#143d24', '#235e39']));
+        const mossTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#455b35', '#526b38', '#687647', '#343f2b'], 0.72);
+            for (let i = 0; i < 18; i++) {
+                ctx.fillStyle = ['#78934a', '#3f6b35', '#9a8b4d'][i % 3];
+                ctx.fillRect((i * 7) % 16, (i * 11) % 16, 1 + (i % 3), 1);
+            }
+        });
+        const rustTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#653b2c', '#8b4a2e', '#a65a32', '#4b4038']);
+            ctx.fillStyle = '#b8733d';
+            ctx.fillRect(2, 3, 3, 1); ctx.fillRect(10, 11, 4, 2);
+        });
+
+
+        const crateTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#a67c46', '#916a38']);
+            ctx.fillStyle = '#634521';
+            ctx.fillRect(0, 0, 16, 2);
+            ctx.fillRect(0, 14, 16, 2);
+            ctx.fillRect(0, 0, 2, 16);
+            ctx.fillRect(14, 0, 2, 16);
+            for (let i = 2; i < 14; i++) ctx.fillRect(i, i, 2, 1);
+        });
+
+        const bookshelfTex = createPixelTexture((ctx) => {
+            noisePixel(ctx, ['#b48a4e', '#9c753e']);
+            ctx.fillStyle = '#291d12';
+            ctx.fillRect(1, 2, 14, 5);
+            ctx.fillRect(1, 9, 14, 5);
+            const bookColors = ['#dc2626', '#2563eb', '#16a34a', '#d97706', '#9333ea'];
+            for (let x = 2; x < 14; x += 2) {
+                ctx.fillStyle = bookColors[(x * 3) % bookColors.length];
+                ctx.fillRect(x, 3, 1, 4);
+                ctx.fillStyle = bookColors[(x * 5 + 1) % bookColors.length];
+                ctx.fillRect(x, 10, 1, 4);
+            }
+        });
+
+        Materials.grassGround = new THREE.MeshLambertMaterial({ map: grassTopTex });
+        Materials.grassBlock = [
+            new THREE.MeshLambertMaterial({ map: grassSideTex }),
+            new THREE.MeshLambertMaterial({ map: grassSideTex }),
+            new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#559e34', '#4d912e', '#62b03e'])) }),
+            new THREE.MeshLambertMaterial({ map: dirtTex }),
+            new THREE.MeshLambertMaterial({ map: grassSideTex }),
+            new THREE.MeshLambertMaterial({ map: grassSideTex })
+        ];
+        Materials.dirt = new THREE.MeshLambertMaterial({ map: dirtTex });
+        Materials.stone = new THREE.MeshLambertMaterial({ map: stoneTex });
+        Materials.asphalt = new THREE.MeshLambertMaterial({ map: asphaltTex });
+        Materials.roadStripe = new THREE.MeshLambertMaterial({ map: roadStripeTex });
+        Materials.crosswalk = new THREE.MeshLambertMaterial({ map: crosswalkTex });
+        Materials.sidewalk = new THREE.MeshLambertMaterial({ map: sidewalkTex });
+        Materials.tileFloor = new THREE.MeshLambertMaterial({ map: tileFloorTex });
+        Materials.brick = new THREE.MeshLambertMaterial({ map: brickTex });
+        Materials.wood = new THREE.MeshLambertMaterial({ map: woodPlankTex });
+        Materials.darkWood = new THREE.MeshLambertMaterial({ map: darkWoodTex });
+        Materials.whiteConcrete = new THREE.MeshLambertMaterial({ map: whiteConcreteTex });
+        Materials.beigeConcrete = new THREE.MeshLambertMaterial({ map: beigeConcreteTex });
+        Materials.blueWall = new THREE.MeshLambertMaterial({ map: blueWallTex });
+        Materials.cobble = new THREE.MeshLambertMaterial({ map: cobbleTex });
+        Materials.roof = new THREE.MeshLambertMaterial({ map: roofTex });
+        Materials.slateRoof = new THREE.MeshLambertMaterial({ map: slateRoofTex });
+        Materials.window = new THREE.MeshLambertMaterial({ map: windowTex });
+        Materials.modernGlass = new THREE.MeshLambertMaterial({ map: modernGlassTex });
+        Materials.groceryShelf = new THREE.MeshLambertMaterial({ map: groceryShelfTex });
+        Materials.log = new THREE.MeshLambertMaterial({ map: logTex });
+        Materials.leaves = new THREE.MeshLambertMaterial({ map: leavesTex });
+        Materials.pineLeaves = new THREE.MeshLambertMaterial({ map: pineLeavesTex });
+        Materials.moss = new THREE.MeshLambertMaterial({ map: mossTex });
+        Materials.rust = new THREE.MeshLambertMaterial({ map: rustTex });
+        Materials.ruin = new THREE.MeshLambertMaterial({ color: 0x77736b });
+        Materials.weed = new THREE.MeshLambertMaterial({ color: 0x63833d });
+        Materials.debris = new THREE.MeshLambertMaterial({ color: 0x514b43 });
+
+        Materials.crate = new THREE.MeshLambertMaterial({ map: crateTex });
+        Materials.bookshelf = new THREE.MeshLambertMaterial({ map: bookshelfTex });
+        Materials.metal = new THREE.MeshLambertMaterial({ color: 0x374151 });
+        Materials.redMetal = new THREE.MeshLambertMaterial({ color: 0xdc2626 });
+        Materials.blueMetal = new THREE.MeshLambertMaterial({ color: 0x2563eb });
+        Materials.yellowMetal = new THREE.MeshLambertMaterial({ color: 0xeab308 });
+        Materials.water = new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.25 });
+        Materials.bedRed = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+        Materials.sofaBlue = new THREE.MeshLambertMaterial({ color: 0x1e40af });
+        Materials.pillowWhite = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+
+        // Materiais Emissivos que brilham automaticamente à noite
+        Materials.lampGlow = new THREE.MeshStandardMaterial({
+            color: 0xfef08a,
+            emissive: 0xfde047,
+            emissiveIntensity: 0.2
+        });
+        Materials.neonSignGlow = new THREE.MeshStandardMaterial({
+            color: 0x4ade80,
+            emissive: 0x22c55e,
+            emissiveIntensity: 0.35
+        });
+        Materials.headlightGlow = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            emissive: 0xfef9c3,
+            emissiveIntensity: 0.2
+        });
+
+        // ------------------------------------------------------------------------
+        // ARQUÉTIPOS DE ZUMBIS COM ROUPAS DISTINTAS E OLHOS BRILHANTES À NOITE
+        // ------------------------------------------------------------------------
+        function makeZombieFace(skinPalette, eyeColor = '#182414', extraDraw = null) {
+            return createPixelTexture((ctx) => {
+                noisePixel(ctx, skinPalette);
+                ctx.fillStyle = eyeColor;
+                ctx.fillRect(2, 6, 4, 2);
+                ctx.fillRect(10, 6, 4, 2);
+                ctx.fillStyle = '#26381e';
+                ctx.fillRect(6, 9, 4, 2);
+                ctx.fillRect(4, 12, 8, 2);
+                if (extraDraw) extraDraw(ctx);
+            });
+        }
+
+        function buildHeadMaterials(skinPalette, faceTex, hatColor = null) {
+            const skinMat = new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, skinPalette)) });
+            const topMat = hatColor ? new THREE.MeshLambertMaterial({ color: hatColor }) : skinMat;
+            return [skinMat, skinMat, topMat, skinMat, new THREE.MeshLambertMaterial({ map: faceTex }), skinMat];
+        }
+
+        const greenSkin = ['#558b3e', '#497a34', '#619c48', '#3e692b'];
+        const paleGreenSkin = ['#6d9458', '#5e824b', '#7ba366'];
+
+        // 1. Clássico
+        ZombieArchetypes.push({
+            name: 'Zumbi Comum', hpMult: 1.0, speedMult: 1.0,
+            headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin)),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, greenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#2b7a8c', '#236675', '#348ea3']);
+                    ctx.fillStyle = '#497a34';
+                    ctx.fillRect(3, 11, 3, 3);
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#3b3375', '#302961'])) }),
+            hatType: 'none'
+        });
+
+        // 2. Policial
+        ZombieArchetypes.push({
+            name: 'Policial Zumbi', hpMult: 1.15, speedMult: 1.05,
+            headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin), 0x1e3a8a),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, greenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#1e3a8a', '#172554']);
+                    ctx.fillStyle = '#facc15';
+                    ctx.fillRect(10, 4, 2, 2);
+                    ctx.fillStyle = '#111827';
+                    ctx.fillRect(0, 13, 16, 3);
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#172554', '#0f172a'])) }),
+            hatType: 'police_cap'
+        });
+
+        // 3. Operário
+        ZombieArchetypes.push({
+            name: 'Operário Zumbi', hpMult: 1.2, speedMult: 0.95,
+            headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin), 0xfacc15),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, greenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#ea580c', '#c2410c']);
+                    ctx.fillStyle = '#bef264';
+                    ctx.fillRect(2, 0, 2, 16);
+                    ctx.fillRect(12, 0, 2, 16);
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#2563eb', '#1d4ed8'])) }),
+            hatType: 'hard_hat'
+        });
+
+        // 4. Cientista / Médico
+        ZombieArchetypes.push({
+            name: 'Cientista Zumbi', hpMult: 0.9, speedMult: 1.18,
+            headMats: buildHeadMaterials(paleGreenSkin, makeZombieFace(paleGreenSkin, '#dc2626', (ctx) => {
+                ctx.fillStyle = '#38bdf8';
+                ctx.fillRect(2, 5, 4, 3);
+                ctx.fillRect(10, 5, 4, 3);
+            })),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, paleGreenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#f1f5f9', '#e2e8f0']);
+                    ctx.fillStyle = '#0284c7';
+                    ctx.fillRect(7, 2, 2, 8);
+                    ctx.fillStyle = '#991b1b';
+                    ctx.fillRect(3, 9, 3, 2);
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#475569', '#334155'])) }),
+            hatType: 'none'
+        });
+
+        // 5. Civil Xadrez
+        ZombieArchetypes.push({
+            name: 'Civil Xadrez', hpMult: 1.0, speedMult: 1.08,
+            headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin)),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, greenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#b91c1c', '#991b1b']);
+                    ctx.fillStyle = '#450a0a';
+                    for (let i = 0; i < 16; i += 4) {
+                        ctx.fillRect(i, 0, 1, 16);
+                        ctx.fillRect(0, i, 16, 1);
+                    }
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#57534e', '#44403c'])) }),
+            hatType: 'none'
+        });
+
+        // 6. Soldado Blindado
+        ZombieArchetypes.push({
+            name: 'Soldado Zumbi', hpMult: 1.65, speedMult: 0.92,
+            headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin, '#facc15'), 0x365314),
+            skinMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((c) => noisePixel(c, greenSkin)) }),
+            shirtMat: new THREE.MeshLambertMaterial({
+                map: createPixelTexture((ctx) => {
+                    noisePixel(ctx, ['#3f6212', '#365314', '#4d7c0f']);
+                    ctx.fillStyle = '#1f2937';
+                    ctx.fillRect(3, 2, 10, 11);
+                })
+            }),
+            pantsMat: new THREE.MeshLambertMaterial({ map: createPixelTexture((ctx) => noisePixel(ctx, ['#365314', '#4d7c0f'])) }),
+            hatType: 'army_helmet'
+        });
+    }
+
+    // ----------------------------------------------------------------------------
+    // 3. CENA 3D, CICLO DINÂMICO DIA/NOITE (24H) E ASTROS ORBITAIS
+    // ----------------------------------------------------------------------------
+    const canvas = document.getElementById('game-canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x7cc4fa);
+    scene.fog = new THREE.FogExp2(0x8fd0fc, 0.0068);
+
+    const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 260);
+    camera.rotation.order = 'YXZ';
+
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x4d7c0f, 0.65);
+    hemiLight.position.set(0, 80, 0);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.1);
+    sunLight.position.set(65, 110, 50);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 15;
+    sunLight.shadow.camera.far = 290;
+    sunLight.shadow.bias = -0.0005;
+    const shadowExtent = 115;
+    sunLight.shadow.camera.left = -shadowExtent;
+    sunLight.shadow.camera.right = shadowExtent;
+    sunLight.shadow.camera.top = shadowExtent;
+    sunLight.shadow.camera.bottom = -shadowExtent;
+    scene.add(sunLight);
+
+    // Sol Cúbico e Lua Cúbica em Órbita
+    const sunGroup = new THREE.Group();
+    const sunCore = new THREE.Mesh(
+        new THREE.BoxGeometry(15, 15, 15),
+        new THREE.MeshBasicMaterial({ color: 0xfef9c3, fog: false })
+    );
+    const sunHalo = new THREE.Mesh(
+        new THREE.BoxGeometry(21, 21, 21),
+        new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.3, fog: false })
+    );
+    sunGroup.add(sunCore, sunHalo);
+    scene.add(sunGroup);
+
+    const moonGroup = new THREE.Group();
+    const moonCore = new THREE.Mesh(
+        new THREE.BoxGeometry(11, 11, 11),
+        new THREE.MeshBasicMaterial({ color: 0xe2e8f0, fog: false })
+    );
+    const moonHalo = new THREE.Mesh(
+        new THREE.BoxGeometry(16, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.22, fog: false })
+    );
+    moonGroup.add(moonCore, moonHalo);
+    scene.add(moonGroup);
+
+    // Estrelas Voxel Noturnas
+    let starPoints = null;
+    function createStars() {
+        const starGeo = new THREE.BufferGeometry();
+        const starCount = 350;
+        const positions = new Float32Array(starCount * 3);
+        for (let i = 0; i < starCount; i++) {
+            const theta = Math.random() * Math.PI * 2;
+            const phi = Math.random() * Math.PI * 0.45;
+            const r = 195;
+            positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+            positions[i * 3 + 1] = r * Math.cos(phi) + 15;
+            positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+        }
+        starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.8, transparent: true, opacity: 0, fog: false });
+        starPoints = new THREE.Points(starGeo, starMat);
+        scene.add(starPoints);
+    }
+
+    // Nuvens Cúbicas
+    const clouds = [];
+    let cloudMat = null;
+    function createClouds() {
+        cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0xe2e8f0, emissiveIntensity: 0.35, transparent: true, opacity: 0.9 });
+        for (let i = 0; i < 32; i++) {
+            const group = new THREE.Group();
+            const blocks = 2 + Math.floor(Math.random() * 4);
+            for (let b = 0; b < blocks; b++) {
+                const w = 9 + Math.random() * 14;
+                const d = 7 + Math.random() * 10;
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, 2.4, d), cloudMat);
+                mesh.position.set((b - 1.5) * 6, (b % 2) * 0.6, (Math.random() - 0.5) * 4);
+                group.add(mesh);
+            }
+            group.position.set(
+                (Math.random() - 0.5) * 280,
+                48 + Math.random() * 14,
+                (Math.random() - 0.5) * 280
+            );
+            scene.add(group);
+            clouds.push(group);
+        }
+    }
+
+    // Estado do Relógio Dia / Noite (0.0 a 24.0 horas; ciclo completo = 210 segundos = 3.5 min)
+    const timeSystem = {
+        hour: 8.5, // Começa às 08:30 da manhã
+        day: 1,
+        hoursPerSecond: 24 / 210,
+        isNight: false,
+        nightFactor: 0 // 0 = dia pleno, 1 = meia-noite
+    };
+
+    const nightLights = []; // Luzes pontuais da cidade que acendem à noite
+
+    function updateDayNightCycle(dt) {
+        const prevHour = timeSystem.hour;
+        timeSystem.hour += timeSystem.hoursPerSecond * dt;
+        if (timeSystem.hour >= 24) {
+            timeSystem.hour -= 24;
+            timeSystem.day++;
+            showBanner(`DIA ${timeSystem.day} • AMANHECER`, 'Você sobreviveu a mais uma noite na cidade!');
+        }
+
+        // Aviso ao anoitecer (19:00)
+        if (prevHour < 19.0 && timeSystem.hour >= 19.0) {
+            showBanner('ANOITECENDO • 19:00', 'Postes acesos! Ligue sua lanterna (LUZ) — zumbis estão mais rápidos!');
+            if (!player.flashlightOn) toggleFlashlight(true);
+        }
+
+        const h = timeSystem.hour;
+        // Ângulo solar: 06:00 = nascer (0 rad), 12:00 = zênite (PI/2), 18:00 = pôr do sol (PI), 00:00 = nadir (-PI/2)
+        const sunAngle = ((h - 6) / 24) * Math.PI * 2;
+        const orbitRadius = 165;
+        const sunY = Math.sin(sunAngle) * orbitRadius;
+        const sunX = Math.cos(sunAngle) * orbitRadius;
+        const sunZ = 45;
+
+        sunGroup.position.set(sunX, sunY, sunZ);
+        moonGroup.position.set(-sunX, -sunY, -sunZ);
+
+        // Fator dia (0 à noite, 1 ao meio-dia)
+        const dayFactor = THREE.MathUtils.clamp((Math.sin(sunAngle) + 0.25) / 1.15, 0, 1);
+        const nightFactor = 1 - dayFactor;
+        timeSystem.nightFactor = nightFactor;
+        timeSystem.isNight = (h >= 19.2 || h < 5.6);
+
+        // Interpolação de cores do céu e neblina (Dia -> Pôr do Sol -> Noite Profunda)
+        const noonSky = new THREE.Color(0x7cc4fa);
+        const sunsetSky = new THREE.Color(0xf97316);
+        const nightSky = new THREE.Color(0x070d1f);
+
+        const skyColor = new THREE.Color();
+        const sunsetWeight = Math.exp(-Math.pow((dayFactor - 0.25) * 4.5, 2)); // Pico no amanhecer/entardecer
+
+        skyColor.lerpColors(nightSky, noonSky, dayFactor);
+        skyColor.lerp(sunsetSky, sunsetWeight * 0.65);
+
+        scene.background.copy(skyColor);
+        scene.fog.color.copy(skyColor);
+        scene.fog.density = THREE.MathUtils.lerp(0.0065, 0.0145, nightFactor);
+
+        // Luz Direcional (Sol de dia, Luar azulado fraco à noite)
+        if (sunY > -15) {
+            sunLight.position.set(sunX * 0.6, Math.max(18, sunY * 0.7), sunZ);
+            sunLight.intensity = THREE.MathUtils.lerp(0.08, 1.15, dayFactor);
+            sunLight.color.lerpColors(new THREE.Color(0xfb923c), new THREE.Color(0xfffbeb), Math.min(1, dayFactor * 1.4));
+        } else {
+            sunLight.position.set(-sunX * 0.6, Math.max(20, -sunY * 0.7), -sunZ);
+            sunLight.intensity = 0.22;
+            sunLight.color.setHex(0x60a5fa);
+        }
+
+        // Luz Hemisférica Ambiente
+        hemiLight.intensity = THREE.MathUtils.lerp(0.18, 0.68, dayFactor);
+        hemiLight.color.lerpColors(new THREE.Color(0x1e3a8a), new THREE.Color(0xdbeafe), dayFactor);
+        hemiLight.groundColor.lerpColors(new THREE.Color(0x0f172a), new THREE.Color(0x4d7c0f), dayFactor);
+
+        // Estrelas e Nuvens
+        if (starPoints) {
+            starPoints.material.opacity = Math.max(0, (nightFactor - 0.45) * 1.8);
+            starPoints.rotation.y += dt * 0.004;
+        }
+        if (cloudMat) {
+            cloudMat.color.lerpColors(new THREE.Color(0x1e293b), new THREE.Color(0xffffff), dayFactor);
+            cloudMat.emissiveIntensity = THREE.MathUtils.lerp(0.05, 0.35, dayFactor);
+        }
+
+        // Iluminação Urbana Automática à Noite (Postes, Letreiro Block Mart, Faróis de Carros)
+        const lampsOn = nightFactor > 0.55;
+        Materials.lampGlow.emissiveIntensity = lampsOn ? 2.2 : 0.15;
+        Materials.neonSignGlow.emissiveIntensity = lampsOn ? 1.8 : 0.35;
+        Materials.headlightGlow.emissiveIntensity = lampsOn ? 2.4 : 0.1;
+
+        for (let i = 0; i < nightLights.length; i++) {
+            nightLights[i].intensity = lampsOn ? nightLights[i].userData.maxIntensity : 0;
+        }
+    }
+
+    // ----------------------------------------------------------------------------
+    // 4. CONSTRUÇÃO DA CIDADE ABERTA (280x280) COM BAIRROS E INTERIORES EXPLORÁVEIS
+    // ----------------------------------------------------------------------------
+    const MAP_LIMIT = 128; // Cidade aberta de -128 a +128 (256x256 jogável, 280x280 terreno)
+    const colliders = [];
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
+
+    // Zona do Posto de Sobrevivência (Bancada) na Praça Central
+    const workbenchPos = new THREE.Vector3(-4, 0, -4);
+
+    function addBlock(x, y, z, w, h, d, material, solid = true, castShadow = true, receiveShadow = true) {
+        const geom = new THREE.BoxGeometry(w, h, d);
+        const mesh = new THREE.Mesh(geom, material);
+        mesh.position.set(x, y, z);
+        mesh.castShadow = castShadow;
+        mesh.receiveShadow = receiveShadow;
+        worldGroup.add(mesh);
+
+        if (solid) {
+            colliders.push({
+                minX: x - w / 2,
+                maxX: x + w / 2,
+                minY: y - h / 2,
+                maxY: y + h / 2,
+                minZ: z - d / 2,
+                maxZ: z + d / 2
+            });
+        }
+        return mesh;
+    }
+
+    function addInteriorLamp(x, y, z, intensity = 0.85, range = 16) {
+        addBlock(x, y, z, 0.75, 0.22, 0.75, Materials.lampGlow, false, false, false);
+        const ptLight = new THREE.PointLight(0xfde68a, intensity, range);
+        ptLight.position.set(x, y - 0.4, z);
+        scene.add(ptLight);
+    }
+
+    // Escada Voxel Caminhável (Degraus de 0.5m de altura para subida automática suave)
+    function buildStaircase(startX, startY, startZ, steps, dirX, dirZ, width = 2.4, mat = Materials.wood) {
+        for (let i = 0; i < steps; i++) {
+            const stepH = 0.5;
+            const sy = startY + i * stepH + stepH / 2;
+            const sx = startX + dirX * i * 0.75;
+            const sz = startZ + dirZ * i * 0.75;
+            const w = dirX !== 0 ? 0.85 : width;
+            const d = dirZ !== 0 ? 0.85 : width;
+            addBlock(sx, sy, sz, w, stepH, d, mat, true, true, true);
+        }
+    }
+
+    function addFurnitureBed(x, yBase, z, rotZ = false) {
+        if (!rotZ) {
+            addBlock(x, yBase + 0.25, z, 1.3, 0.45, 2.2, Materials.bedRed, true);
+            addBlock(x, yBase + 0.52, z - 0.75, 1.1, 0.22, 0.55, Materials.pillowWhite, false);
+            addBlock(x, yBase + 0.45, z - 1.05, 1.3, 0.85, 0.18, Materials.darkWood, true);
+        } else {
+            addBlock(x, yBase + 0.25, z, 2.2, 0.45, 1.3, Materials.bedRed, true);
+            addBlock(x - 0.75, yBase + 0.52, z, 0.55, 0.22, 1.1, Materials.pillowWhite, false);
+            addBlock(x - 1.05, yBase + 0.45, z, 0.18, 0.85, 1.3, Materials.darkWood, true);
+        }
+    }
+
+    function addFurnitureTableAndChairs(x, yBase, z) {
+        addBlock(x, yBase + 0.38, z, 0.35, 0.75, 0.35, Materials.darkWood, true);
+        addBlock(x, yBase + 0.80, z, 1.6, 0.16, 1.6, Materials.wood, true);
+        addBlock(x - 1.1, yBase + 0.22, z, 0.55, 0.45, 0.55, Materials.darkWood, true);
+        addBlock(x - 1.32, yBase + 0.65, z, 0.14, 0.65, 0.55, Materials.darkWood, true);
+        addBlock(x + 1.1, yBase + 0.22, z, 0.55, 0.45, 0.55, Materials.darkWood, true);
+        addBlock(x + 1.32, yBase + 0.65, z, 0.14, 0.65, 0.55, Materials.darkWood, true);
+    }
+
+    // 1. SUPERMERCADO "BLOCK MART" (Amplo, Gôndolas de Produtos, Caixas, Estoque e Loot)
+    function buildSupermarket(cx, cz) {
+        const w = 18, d = 14;
+        addBlock(cx, 0.1, cz, w + 0.6, 0.2, d + 0.6, Materials.tileFloor, true, false, true);
+
+        // Paredes externa traseira e laterais
+        addBlock(cx, 2.6, cz - d / 2 + 0.5, w, 5.0, 1, Materials.whiteConcrete, true);
+        addBlock(cx - w / 2 + 0.5, 2.6, cz, 1, 5.0, d, Materials.whiteConcrete, true);
+        addBlock(cx + w / 2 - 0.5, 2.6, cz, 1, 5.0, d, Materials.whiteConcrete, true);
+
+        // Fachada Frontal (Sul) com Vitrines Panorâmicas e Entrada Dupla de 3.6m
+        addBlock(cx - 5.4, 0.7, cz + d / 2 - 0.5, 7.2, 1.2, 1, Materials.whiteConcrete, true);
+        addBlock(cx - 5.4, 2.5, cz + d / 2 - 0.5, 7.2, 2.4, 1, Materials.modernGlass, true);
+        addBlock(cx - 5.4, 4.4, cz + d / 2 - 0.5, 7.2, 1.4, 1, Materials.whiteConcrete, true);
+
+        addBlock(cx + 5.4, 0.7, cz + d / 2 - 0.5, 7.2, 1.2, 1, Materials.whiteConcrete, true);
+        addBlock(cx + 5.4, 2.5, cz + d / 2 - 0.5, 7.2, 2.4, 1, Materials.modernGlass, true);
+        addBlock(cx + 5.4, 4.4, cz + d / 2 - 0.5, 7.2, 1.4, 1, Materials.whiteConcrete, true);
+
+        // Verga da entrada + Letreiro Luminoso "BLOCK MART"
+        addBlock(cx, 4.4, cz + d / 2 - 0.5, 3.6, 1.4, 1, Materials.whiteConcrete, true);
+        addBlock(cx, 5.6, cz + d / 2 + 0.25, 13.0, 1.3, 0.6, Materials.blueWall, false);
+        addBlock(cx, 5.6, cz + d / 2 + 0.58, 11.8, 0.75, 0.12, Materials.neonSignGlow, false);
+
+        // Teto com claraboias e iluminação interna
+        addBlock(cx, 5.3, cz, w + 0.8, 0.5, d + 0.8, Materials.slateRoof, true, true, true);
+        addInteriorLamp(cx - 4.5, 4.95, cz - 1.5, 0.9, 18);
+        addInteriorLamp(cx + 4.5, 4.95, cz - 1.5, 0.9, 18);
+        addInteriorLamp(cx, 4.95, cz + 3.0, 0.9, 18);
+
+        // 4 Corredores de Gôndolas Estocadas
+        [-5.2, -1.8, 1.8, 5.2].forEach(gx => {
+            addBlock(cx + gx, 1.25, cz - 1.8, 1.1, 2.2, 5.4, Materials.groceryShelf, true);
+        });
+
+        // Balcões de Caixa Registradora na frente
+        addBlock(cx - 4.5, 0.65, cz + 3.6, 2.4, 1.0, 1.0, Materials.redMetal, true);
+        addBlock(cx + 4.5, 0.65, cz + 3.6, 2.4, 1.0, 1.0, Materials.redMetal, true);
+        // Caixas de suprimentos no fundo
+        addBlock(cx - 6.8, 0.7, cz - 5.2, 1.2, 1.1, 1.2, Materials.crate, true);
+        addBlock(cx + 6.8, 0.7, cz - 5.2, 1.2, 1.1, 1.2, Materials.crate, true);
+    }
+
+    // 2. PRÉDIO RESIDENCIAL / COMERCIAL DE 2 ANDARES + TERRAÇO ACESSÍVEL POR ESCADAS
+    function buildMultiStoryBuilding(cx, cz, wallMat = Materials.brick, doorSide = 'south') {
+        const w = 14, d = 14;
+        const floor1Y = 0.2;
+        const floor2Y = 4.4;
+        const roofY = 8.6;
+
+        // Piso Térreo
+        addBlock(cx, 0.1, cz, w + 0.4, 0.2, d + 0.4, Materials.cobble, true, false, true);
+
+        // Paredes do Térreo (Altura 4.0m) com entrada ampla de 2.8m
+        const buildFloorWalls = (baseY, hasDoor, isRoofParapet = false) => {
+            const h = isRoofParapet ? 1.1 : 4.0;
+            const midY = baseY + h / 2;
+
+            // Norte
+            if (hasDoor && doorSide === 'north') {
+                addBlock(cx - 4.2, midY, cz - d / 2 + 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx + 4.2, midY, cz - d / 2 + 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx, baseY + 3.5, cz - d / 2 + 0.5, 2.8, 1.0, 1, wallMat, true);
+            } else {
+                addBlock(cx - 4.2, midY, cz - d / 2 + 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx + 4.2, midY, cz - d / 2 + 0.5, 5.6, h, 1, wallMat, true);
+                if (!isRoofParapet) {
+                    addBlock(cx, baseY + 0.6, cz - d / 2 + 0.5, 2.8, 1.2, 1, wallMat, true);
+                    addBlock(cx, baseY + 2.1, cz - d / 2 + 0.5, 2.8, 1.8, 1, Materials.window, true);
+                    addBlock(cx, baseY + 3.5, cz - d / 2 + 0.5, 2.8, 1.0, 1, wallMat, true);
+                } else {
+                    addBlock(cx, midY, cz - d / 2 + 0.5, 2.8, h, 1, wallMat, true);
+                }
+            }
+
+            // Sul
+            if (hasDoor && doorSide === 'south') {
+                addBlock(cx - 4.2, midY, cz + d / 2 - 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx + 4.2, midY, cz + d / 2 - 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx, baseY + 3.5, cz + d / 2 - 0.5, 2.8, 1.0, 1, wallMat, true);
+            } else {
+                addBlock(cx - 4.2, midY, cz + d / 2 - 0.5, 5.6, h, 1, wallMat, true);
+                addBlock(cx + 4.2, midY, cz + d / 2 - 0.5, 5.6, h, 1, wallMat, true);
+                if (!isRoofParapet) {
+                    addBlock(cx, baseY + 0.6, cz + d / 2 - 0.5, 2.8, 1.2, 1, wallMat, true);
+                    addBlock(cx, baseY + 2.1, cz + d / 2 - 0.5, 2.8, 1.8, 1, Materials.window, true);
+                    addBlock(cx, baseY + 3.5, cz + d / 2 - 0.5, 2.8, 1.0, 1, wallMat, true);
+                } else {
+                    addBlock(cx, midY, cz + d / 2 - 0.5, 2.8, h, 1, wallMat, true);
+                }
+            }
+
+            // Oeste e Leste com janelas
+            [-w / 2 + 0.5, w / 2 - 0.5].forEach(wx => {
+                addBlock(cx + wx, midY, cz - 4.2, 1, h, 3.6, wallMat, true);
+                addBlock(cx + wx, midY, cz + 4.2, 1, h, 3.6, wallMat, true);
+                if (!isRoofParapet) {
+                    addBlock(cx + wx, baseY + 0.6, cz, 1, 1.2, 4.8, wallMat, true);
+                    addBlock(cx + wx, baseY + 2.1, cz, 1, 1.8, 4.8, Materials.window, true);
+                    addBlock(cx + wx, baseY + 3.5, cz, 1, 1.0, 4.8, wallMat, true);
+                } else {
+                    addBlock(cx + wx, midY, cz, 1, h, 4.8, wallMat, true);
+                }
+            });
+        };
+
+        // 1º Andar (Térreo)
+        buildFloorWalls(floor1Y, true, false);
+        addInteriorLamp(cx - 2.5, floor2Y - 0.25, cz - 2.0, 0.85, 16);
+        addFurnitureTableAndChairs(cx - 3.2, floor1Y, cz - 3.2);
+        addBlock(cx - 3.8, floor1Y + 0.55, cz + 3.2, 2.6, 0.9, 1.1, Materials.sofaBlue, true);
+
+        // Laje do 2º Andar (com abertura no lado Leste para a escada subir!)
+        addBlock(cx - 1.5, floor2Y - 0.15, cz, w - 3.2, 0.35, d - 0.4, Materials.wood, true, true, true);
+        // Escada do 1º para o 2º andar (8 degraus de 0.5m = 4.0m + laje)
+        buildStaircase(cx + 4.6, floor1Y, cz - 2.5, 9, 0, 1, 2.2, Materials.darkWood);
+
+        // 2º Andar (Apartamento)
+        buildFloorWalls(floor2Y, false, false);
+        addInteriorLamp(cx - 2.0, roofY - 0.25, cz, 0.85, 16);
+        addFurnitureBed(cx - 4.2, floor2Y, cz - 3.8, false);
+        addBlock(cx - 4.5, floor2Y + 1.0, cz + 3.8, 1.0, 2.0, 2.4, Materials.bookshelf, true);
+
+        // Laje do Terraço / Cobertura (com abertura no lado Oeste para escada do telhado)
+        addBlock(cx + 1.5, roofY - 0.15, cz, w - 3.2, 0.35, d - 0.4, Materials.slateRoof, true, true, true);
+        // Escada do 2º andar para o Terraço
+        buildStaircase(cx - 4.6, floor2Y, cz + 2.5, 9, 0, -1, 2.2, Materials.darkWood);
+
+        // Mureta de proteção no Terraço + Caixa d'água/Antena
+        buildFloorWalls(roofY, false, true);
+        addBlock(cx + 4.2, roofY + 1.2, cz - 4.2, 2.2, 2.2, 2.2, Materials.metal, true);
+    }
+
+    // 3. DELEGACIA / POSTO MÉDICO (Polícia & Saúde com Heliponto no Teto)
+    function buildPoliceClinic(cx, cz) {
+        const w = 16, d = 12;
+        addBlock(cx, 0.1, cz, w + 0.4, 0.2, d + 0.4, Materials.tileFloor, true, false, true);
+
+        // Paredes em Concreto Branco e Faixa Azul Policial
+        addBlock(cx, 2.2, cz - d / 2 + 0.5, w, 4.2, 1, Materials.whiteConcrete, true);
+        addBlock(cx - w / 2 + 0.5, 2.2, cz, 1, 4.2, d, Materials.whiteConcrete, true);
+        addBlock(cx + w / 2 - 0.5, 2.2, cz, 1, 4.2, d, Materials.whiteConcrete, true);
+
+        // Fachada Frontal com Entrada Central
+        addBlock(cx - 4.8, 2.2, cz + d / 2 - 0.5, 6.4, 4.2, 1, Materials.whiteConcrete, true);
+        addBlock(cx + 4.8, 2.2, cz + d / 2 - 0.5, 6.4, 4.2, 1, Materials.whiteConcrete, true);
+        addBlock(cx, 3.6, cz + d / 2 - 0.5, 3.2, 1.4, 1, Materials.blueWall, true);
+        // Faixa azul externa
+        addBlock(cx, 1.4, cz + d / 2 + 0.05, w + 0.2, 0.5, 0.15, Materials.blueWall, false);
+
+        // Laje do teto + Escada lateral interna até o telhado
+        addBlock(cx - 1.4, 4.4, cz, w - 3.0, 0.4, d, Materials.slateRoof, true, true, true);
+        buildStaircase(cx + 5.6, 0.2, cz - 2.2, 9, 0, 1, 2.0, Materials.metal);
+
+        // Marcação de Heliponto "H" no telhado
+        addBlock(cx - 2.0, 4.65, cz, 5.0, 0.08, 5.0, Materials.asphalt, false);
+        addBlock(cx - 3.0, 4.70, cz, 0.5, 0.06, 2.8, Materials.yellowMetal, false);
+        addBlock(cx - 1.0, 4.70, cz, 0.5, 0.06, 2.8, Materials.yellowMetal, false);
+        addBlock(cx - 2.0, 4.70, cz, 1.6, 0.06, 0.5, Materials.yellowMetal, false);
+
+        // Interior: Balcão de recepção, macas médicas e armários
+        addInteriorLamp(cx - 2.0, 4.0, cz, 0.9, 16);
+        addBlock(cx - 3.5, 0.65, cz + 1.5, 3.5, 1.0, 0.9, Materials.blueWall, true);
+        addFurnitureBed(cx - 5.2, 0.2, cz - 3.5, true);
+        addBlock(cx + 1.5, 1.1, cz - 4.2, 2.4, 2.0, 0.8, Materials.bookshelf, true);
+    }
+
+    // 4. CASA RESIDENCIAL DETALHADA (Subúrbio)
+    function buildDetailedHouse(cx, cz, width, depth, wallMat, roofMat, doorSide = 'south', hasChimney = true) {
+        const wallH = 4;
+        const halfW = width / 2;
+        const halfD = depth / 2;
+
+        addBlock(cx, 0.07, cz, width + 0.4, 0.14, depth + 0.4, Materials.cobble, false, false, true);
+        addBlock(cx, 0.15, cz, width - 0.4, 0.06, depth - 0.4, Materials.wood, false, false, true);
+
+        for (let x = -halfW + 0.5; x <= halfW - 0.5; x += 1) {
+            for (let z = -halfD + 0.5; z <= halfD - 0.5; z += 1) {
+                const isNorth = Math.abs(z - (-halfD + 0.5)) < 0.1;
+                const isSouth = Math.abs(z - (halfD - 0.5)) < 0.1;
+                const isWest  = Math.abs(x - (-halfW + 0.5)) < 0.1;
+                const isEast  = Math.abs(x - (halfW - 0.5)) < 0.1;
+
+                if (!isNorth && !isSouth && !isWest && !isEast) continue;
+
+                const isDoorCenterX = Math.abs(x) < 0.9;
+                const isDoorCenterZ = Math.abs(z) < 0.9;
+
+                if (
+                    (doorSide === 'south' && isSouth && isDoorCenterX) ||
+                    (doorSide === 'north' && isNorth && isDoorCenterX) ||
+                    (doorSide === 'east'  && isEast  && isDoorCenterZ) ||
+                    (doorSide === 'west'  && isWest  && isDoorCenterZ)
+                ) {
+                    addBlock(cx + x, 3.25, cz + z, 1, 0.5, 1, Materials.darkWood, true);
+                    addBlock(cx + x, 3.75, cz + z, 1, 0.5, 1, wallMat, true);
+                    continue;
+                }
+
+                if ((isNorth || isSouth) && (isWest || isEast)) {
+                    addBlock(cx + x, 2.1, cz + z, 1, wallH, 1, Materials.cobble, true);
+                } else {
+                    const isWindowSpot =
+                        (Math.abs(Math.round(x)) === 2 || Math.abs(Math.round(x)) === 3) && (isNorth || isSouth) ||
+                        (Math.abs(Math.round(z)) === 2 || Math.abs(Math.round(z)) === 3) && (isWest || isEast);
+
+                    if (isWindowSpot) {
+                        addBlock(cx + x, 0.6, cz + z, 1, 1.0, 1, wallMat, true);
+                        addBlock(cx + x, 2.1, cz + z, 1, 2.0, 1, Materials.window, true);
+                        addBlock(cx + x, 3.6, cz + z, 1, 1.0, 1, wallMat, true);
+                    } else {
+                        addBlock(cx + x, 2.1, cz + z, 1, wallH, 1, wallMat, true);
+                    }
+                }
+            }
+        }
+
+        // Telhado Inclinado
+        const roofSteps = Math.ceil(width / 2) + 1;
+        for (let s = 0; s < roofSteps; s++) {
+            const rw = width + 2 - s * 2;
+            const rd = depth + 2;
+            if (rw > 0) {
+                addBlock(cx, wallH + 0.45 + s * 0.75, cz, rw, 0.75, rd, roofMat, false, true, true);
+                if (rw > 2) {
+                    addBlock(cx, wallH + 0.45 + s * 0.75, cz, rw - 2, 0.75, depth - 0.2, wallMat, false, true, true);
+                }
+            }
+        }
+
+        if (hasChimney) {
+            addBlock(cx + halfW - 1.5, wallH + 2.2, cz - halfD + 1.5, 1.2, 4.4, 1.2, Materials.brick, false, true, true);
+        }
+
+        addInteriorLamp(cx, wallH - 0.15, cz);
+        addFurnitureBed(cx - halfW + 1.8, 0.15, cz - halfD + 2.1, false);
+        addFurnitureTableAndChairs(cx + halfW - 2.3, 0.15, cz + halfD - 2.3);
+        addBlock(cx - halfW + 1.5, 1.1, cz + halfD - 1.5, 1.0, 2.0, 0.6, Materials.bookshelf, true);
+    }
+
+    // 5. VEÍCULO VOXEL ESTACIONADO (Carro Sedan / Caminhonete com Faróis Noturnos)
+    function buildVoxelCar(x, z, bodyMat = Materials.redMetal, rotY = 0) {
+        const carGroup = new THREE.Group();
+        carGroup.position.set(x, 0, z);
+        carGroup.rotation.y = rotY;
+        worldGroup.add(carGroup);
+
+        const part = (px, py, pz, pw, ph, pd, mat) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd), mat);
+            m.position.set(px, py, pz);
+            m.castShadow = true;
+            m.receiveShadow = true;
+            carGroup.add(m);
+        };
+
+        // Chassi e cabine
+        part(0, 0.65, 0, 2.1, 0.7, 4.2, bodyMat);
+        part(0, 1.25, -0.2, 1.85, 0.6, 2.2, bodyMat);
+        part(0, 1.25, 0.92, 1.75, 0.48, 0.12, Materials.modernGlass); // Para-brisa
+        part(0, 1.25, -1.32, 1.75, 0.48, 0.12, Materials.modernGlass); // Vidro traseiro
+
+        // 4 Rodas
+        [[-1.0, 1.3], [1.0, 1.3], [-1.0, -1.3], [1.0, -1.3]].forEach(([wx, wz]) => {
+            part(wx, 0.35, wz, 0.3, 0.7, 0.7, Materials.metal);
+        });
+
+        // Faróis dianteiros
+        part(-0.7, 0.68, 2.12, 0.35, 0.25, 0.08, Materials.headlightGlow);
+        part( 0.7, 0.68, 2.12, 0.35, 0.25, 0.08, Materials.headlightGlow);
+
+        // Colisor AABB aproximado do carro
+        const isRotated = Math.abs(Math.sin(rotY)) > 0.7;
+        const cw = isRotated ? 4.2 : 2.2;
+        const cd = isRotated ? 2.2 : 4.2;
+        colliders.push({
+            minX: x - cw / 2, maxX: x + cw / 2,
+            minY: 0, maxY: 1.55,
+            minZ: z - cd / 2, maxZ: z + cd / 2
+        });
+    }
+
+    // Elementos de abandono: ônibus tombado, entulho, vegetação e fachadas danificadas.
+    function buildWreckedBus(x, z, rotY = 0) {
+        const g = new THREE.Group();
+        g.position.set(x, 0, z); g.rotation.y = rotY; worldGroup.add(g);
+        const part = (px, py, pz, w, h, d, mat) => {
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+            m.position.set(px, py, pz); m.castShadow = true; m.receiveShadow = true; g.add(m);
+        };
+        part(0, 0.95, 0, 3.1, 1.5, 8.8, Materials.rust);
+        part(0, 2.05, -0.35, 2.9, 1.25, 6.2, Materials.ruin);
+        for (let z0 = -3; z0 <= 2.5; z0 += 1.35) {
+            part(-1.51, 2.05, z0, 0.08, 0.78, 0.95, Materials.modernGlass);
+            part(1.51, 2.05, z0, 0.08, 0.78, 0.95, Materials.modernGlass);
+        }
+        part(0, 2.05, 3.78, 2.4, 0.8, 0.08, Materials.modernGlass);
+        [[-1.25,-2.7],[1.25,-2.7],[-1.25,2.7],[1.25,2.7]].forEach(([wx,wz]) =>
+            part(wx, 0.48, wz, 0.45, 0.85, 0.85, Materials.metal));
+        // Janela quebrada e placa caída
+        part(-1.58, 1.85, 0.3, 0.12, 0.55, 1.15, Materials.debris);
+        part(2.0, 0.18, 3.0, 1.2, 0.18, 0.65, Materials.rust);
+        colliders.push({minX:x-2,maxX:x+2,minY:0,maxY:3.1,minZ:z-4.8,maxZ:z+4.8});
+    }
+
+    function addRubblePatch(x, z, scale = 1) {
+        const mats = [Materials.debris, Materials.ruin, Materials.stone, Materials.brick];
+        for (let i = 0; i < 7; i++) {
+            const w = (0.35 + (i % 3) * 0.22) * scale;
+            const h = (0.18 + (i % 2) * 0.18) * scale;
+            const d = (0.35 + ((i + 1) % 3) * 0.2) * scale;
+            const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mats[i % mats.length]);
+            m.position.set(x + Math.sin(i*4.1)*1.4*scale, h/2, z + Math.cos(i*3.7)*1.4*scale);
+            m.rotation.y = (i*0.7); m.rotation.z = (i%2 ? 0.12 : -0.08);
+            m.castShadow = true; worldGroup.add(m);
+        }
+    }
+
+    function addOvergrowth(x, z, scale = 1) {
+        addBlock(x, 0.12, z, 2.8*scale, 0.18, 2.8*scale, Materials.moss, false, false, false);
+        for (let i = 0; i < 5; i++) {
+            const h = (0.45 + (i%3)*0.22)*scale;
+            const weed = new THREE.Mesh(new THREE.BoxGeometry(0.16*scale,h,0.16*scale), Materials.weed);
+            weed.position.set(x + Math.sin(i*2.4)*0.9*scale, h/2, z + Math.cos(i*2.1)*0.9*scale);
+            worldGroup.add(weed);
+        }
+    }
+
+    function addRuinedFacade(x, z, width = 14) {
+        // Manchas de concreto, vigas expostas e janelas parcialmente bloqueadas.
+        addBlock(x-width*0.28, 3.0, z-7.12, 2.2, 1.1, 0.18, Materials.ruin, false, true, false);
+        addBlock(x+width*0.34, 6.1, z-7.12, 1.1, 2.0, 0.18, Materials.debris, false, true, false);
+        addBlock(x-width*0.48, 4.4, z-7.0, 0.22, 3.2, 0.22, Materials.rust, false, true, false);
+        addBlock(x+width*0.12, 1.25, z-7.18, 1.8, 0.35, 0.2, Materials.wood, false, false, false);
+    }
+
+    // 6. FONTE DA PRAÇA CENTRAL + POSTO DE SOBREVIVÊNCIA (BANCADA)
+    function buildCentralPlaza() {
+        // Piso da Praça no cruzamento central expandido (26x26)
+        addBlock(0, 0.06, 0, 26, 0.12, 26, Materials.sidewalk, false, false, true);
+
+        // Fonte Voxel no Centro (0, 0)
+        addBlock(0, 0.45, 0, 6.4, 0.9, 6.4, Materials.cobble, true);
+        addBlock(0, 0.75, 0, 5.2, 0.4, 5.2, Materials.water, false);
+        addBlock(0, 1.4, 0, 1.2, 2.4, 1.2, Materials.stone, true);
+        addBlock(0, 2.4, 0, 2.6, 0.3, 2.6, Materials.water, false);
+
+        // Bancos ao redor da fonte
+        buildParkBench(0, -6.5, false);
+        buildParkBench(0,  6.5, false);
+        buildParkBench(-6.5, 0, true);
+        buildParkBench( 6.5, 0, true);
+
+        // Posto de Sobrevivência / Bancada de Trabalho (-4, 0, -4)
+        addBlock(workbenchPos.x, 0.55, workbenchPos.z, 1.8, 1.0, 1.1, Materials.crate, true);
+        addBlock(workbenchPos.x, 1.12, workbenchPos.z, 2.0, 0.16, 1.3, Materials.wood, true);
+        // Tocha / Lanterna de acampamento sobre a bancada
+        addBlock(workbenchPos.x + 0.65, 1.45, workbenchPos.z, 0.3, 0.5, 0.3, Materials.lampGlow, false);
+        const campLight = new THREE.PointLight(0xfbbf24, 1.3, 14);
+        campLight.position.set(workbenchPos.x + 0.65, 1.8, workbenchPos.z);
+        scene.add(campLight);
+    }
+
+    function buildVoxelTree(x, z, type = 'oak') {
+        if (type === 'pine') {
+            addBlock(x, 2.5, z, 0.9, 5, 0.9, Materials.log, true);
+            addBlock(x, 4.5, z, 5, 1.5, 5, Materials.pineLeaves, false);
+            addBlock(x, 6.0, z, 3.6, 1.5, 3.6, Materials.pineLeaves, false);
+            addBlock(x, 7.5, z, 2.2, 1.5, 2.2, Materials.pineLeaves, false);
+        } else {
+            addBlock(x, 2.0, z, 1, 4, 1, Materials.log, true);
+            addBlock(x, 4.6, z, 5, 2.2, 5, Materials.leaves, false);
+            addBlock(x, 6.2, z, 3, 1.2, 3, Materials.leaves, false);
+        }
+    }
+
+    function buildStreetLamp(x, z, armDirX = 0, armDirZ = 0, addPointLight = false) {
+        addBlock(x, 0.3, z, 0.9, 0.6, 0.9, Materials.cobble, true);
+        addBlock(x, 2.9, z, 0.3, 5.0, 0.3, Materials.metal, true);
+        addBlock(x + armDirX * 0.65, 5.3, z + armDirZ * 0.65, armDirX !== 0 ? 1.5 : 0.3, 0.25, armDirZ !== 0 ? 1.5 : 0.3, Materials.metal, false);
+        addBlock(x + armDirX * 1.15, 5.05, z + armDirZ * 1.15, 0.65, 0.35, 0.65, Materials.lampGlow, false);
+
+        if (addPointLight) {
+            const pt = new THREE.PointLight(0xfef08a, 0, 22);
+            pt.position.set(x + armDirX * 1.15, 4.6, z + armDirZ * 1.15);
+            pt.userData = { maxIntensity: 1.45 };
+            scene.add(pt);
+            nightLights.push(pt);
+        }
+    }
+
+    function buildFireHydrant(x, z) {
+        addBlock(x, 0.45, z, 0.45, 0.7, 0.45, Materials.redMetal, true);
+        addBlock(x, 0.85, z, 0.3, 0.2, 0.3, Materials.redMetal, false);
+    }
+
+    function buildParkBench(x, z, rot90 = false) {
+        if (!rot90) {
+            addBlock(x, 0.45, z, 2.2, 0.14, 0.75, Materials.wood, true);
+            addBlock(x, 0.85, z - 0.32, 2.2, 0.65, 0.14, Materials.wood, true);
+        } else {
+            addBlock(x, 0.45, z, 0.75, 0.14, 2.2, Materials.wood, true);
+            addBlock(x - 0.32, 0.85, z, 0.14, 0.65, 2.2, Materials.wood, true);
+        }
+    }
+
+    function buildTerrainHill(cx, cz, baseW, baseD, layers = 3) {
+        for (let l = 0; l < layers; l++) {
+            const w = baseW - l * 5;
+            const d = baseD - l * 5;
+            if (w > 2 && d > 2) {
+                addBlock(cx, 0.25 + l * 0.5, cz, w, 0.5, d, Materials.grassBlock, true, true, true);
+            }
+        }
+    }
+
+    function buildWorld() {
+        // 1. Terreno Aberto 280x280
+        const ground = new THREE.Mesh(
+            new THREE.BoxGeometry(280, 1, 280),
+            Materials.grassGround
+        );
+        ground.position.set(0, -0.5, 0);
+        ground.receiveShadow = true;
+        worldGroup.add(ground);
+
+        // 2. Malha Viária Urbana Estruturada (Avenidas Principais + Anel Viário + Ruas dos Bairros)
+        // Avenida Central Norte-Sul & Leste-Oeste
+        addBlock(0, 0.02, 0, 11, 0.04, 250, Materials.asphalt, false, false, true);
+        addBlock(0, 0.02, 0, 250, 0.04, 11, Materials.asphalt, false, false, true);
+
+        // Anel Viário Intermediário (X = +-56, Z = +-56)
+        addBlock(-56, 0.02, 0, 9, 0.04, 210, Materials.asphalt, false, false, true);
+        addBlock( 56, 0.02, 0, 9, 0.04, 210, Materials.asphalt, false, false, true);
+        addBlock(0, 0.02, -56, 210, 0.04, 9, Materials.asphalt, false, false, true);
+        addBlock(0, 0.02,  56, 210, 0.04, 9, Materials.asphalt, false, false, true);
+
+        // Faixas amarelas nas avenidas
+        for (let i = -120; i <= 120; i += 4) {
+            if (Math.abs(i) > 14 && Math.abs(Math.abs(i) - 56) > 5) {
+                addBlock(0, 0.045, i, 0.35, 0.02, 2.2, Materials.roadStripe, false, false, false);
+                addBlock(i, 0.045, 0, 2.2, 0.02, 0.35, Materials.roadStripe, false, false, false);
+            }
+        }
+
+        // Praça Central com Fonte e Posto de Sobrevivência
+        buildCentralPlaza();
+
+        // Calçadas dos 4 Quarteirões Centrais
+        [
+            { x: -31, z: -31 }, { x: 31, z: -31 },
+            { x: -31, z:  31 }, { x: 31, z:  31 }
+        ].forEach(q => {
+            addBlock(q.x, 0.06, q.z, 40, 0.12, 40, Materials.sidewalk, false, false, true);
+        });
+
+        // 3. ZONA COMERCIAL (Nordeste): Supermercado BLOCK MART + Prédio Comercial 2 Andares
+        buildSupermarket(26, -24);
+        buildMultiStoryBuilding(41, -41, Materials.beigeConcrete, 'south');
+
+        // 4. ZONA CÍVICA & SEGURANÇA (Noroeste): Delegacia/Clínica + Prédio Residencial
+        buildPoliceClinic(-25, -24);
+        buildMultiStoryBuilding(-41, -41, Materials.brick, 'east');
+
+        // 5. SUBÚRBIO RESIDENCIAL (Sudoeste e Sudeste): Casas Detalhadas com Quintais
+        buildDetailedHouse(-22, 22, 10, 10, Materials.brick, Materials.roof, 'east', true);
+        buildDetailedHouse(-38, 22, 10, 8,  Materials.wood, Materials.slateRoof, 'south', true);
+        buildDetailedHouse(-22, 38, 10, 10, Materials.whiteConcrete, Materials.slateRoof, 'north', true);
+        buildDetailedHouse(-38, 38, 10, 8,  Materials.darkWood, Materials.roof, 'east', false);
+
+        buildDetailedHouse(22, 22, 10, 10, Materials.beigeConcrete, Materials.roof, 'west', true);
+        buildDetailedHouse(38, 22, 10, 8,  Materials.brick, Materials.slateRoof, 'south', true);
+        // Parque Urbano no Sudeste
+        buildParkBench(28, 35, false);
+        buildParkBench(28, 42, false);
+        buildVoxelTree(36, 36, 'oak');
+        buildVoxelTree(36, 43, 'pine');
+        buildVoxelTree(22, 41, 'oak');
+
+        // 6. PERIFERIA INDUSTRIAL & ARREDORES EXTERNOS (Além do Anel Viário)
+        buildMultiStoryBuilding(-78, -28, Materials.cobble, 'east');
+        buildSupermarket(80, 28);
+        buildDetailedHouse(-28, -80, 10, 10, Materials.wood, Materials.roof, 'south', true);
+        buildDetailedHouse( 28,  80, 10, 10, Materials.brick, Materials.slateRoof, 'north', true);
+        buildPoliceClinic(-78, 30);
+
+        // 7. VEÍCULOS ESTACIONADOS NAS RUAS
+        buildVoxelCar(-3.2, -26, Materials.redMetal, 0);
+        buildVoxelCar( 3.2,  32, Materials.blueMetal, Math.PI);
+        buildVoxelCar( 28,  -3.2, Materials.yellowMetal, Math.PI / 2);
+        buildVoxelCar(-34,   3.2, Materials.whiteConcrete, -Math.PI / 2);
+        buildVoxelCar( 53.5, -18, Materials.redMetal, 0);
+        buildVoxelCar(-53.5,  22, Materials.blueMetal, Math.PI);
+
+        // 7B. MARCAS DO COLAPSO: ônibus abandonado, destroços e vegetação invadindo o asfalto
+        buildWreckedBus(17, -31, Math.PI / 2);
+        addRuinedFacade(41, -41);
+        addRuinedFacade(-41, -41);
+        [[-12,-18],[13,-18],[-18,13],[18,16],[-48,-20],[48,22],[25,48],[-27,48],
+         [-65,-12],[67,14],[72,38],[-72,42],[8,-67],[-9,69]].forEach((p,i) => addRubblePatch(p[0],p[1], i%3===0?1.2:0.8));
+        [[-10,-25],[11,-25],[-20,18],[20,18],[-46,-32],[46,-32],[-62,8],[63,-8],
+         [24,52],[-24,52],[78,18],[-78,-18],[5,78],[-5,-78]].forEach((p,i) => addOvergrowth(p[0],p[1],i%3===0?1.25:0.85));
+
+
+        // 8. POSTES DE LUZ (COM ILUMINAÇÃO NOTURNA AUTOMÁTICA) E HIDRANTES
+        buildStreetLamp(-7, -14,  1, 0, true);
+        buildStreetLamp( 7, -14, -1, 0, true);
+        buildStreetLamp(-7,  14,  1, 0, true);
+        buildStreetLamp( 7,  14, -1, 0, true);
+        buildStreetLamp(-7, -42,  1, 0, true);
+        buildStreetLamp( 7,  42, -1, 0, true);
+        buildStreetLamp(-42,  7,  0,-1, true);
+        buildStreetLamp( 42, -7,  0, 1, true);
+        buildStreetLamp(-51, -51, 1, 0, true);
+        buildStreetLamp( 51,  51,-1, 0, true);
+
+        buildFireHydrant(-7, -17);
+        buildFireHydrant( 7,  17);
+        buildFireHydrant( 17, -7);
+
+        // 9. COLINAS E FLORESTAS NOS CANTOS DO MUNDO ABERTO
+        buildTerrainHill(-96, -92, 26, 24, 3);
+        buildTerrainHill( 98, -90, 28, 24, 3);
+        buildTerrainHill(-94,  96, 24, 26, 2);
+        buildTerrainHill( 96,  94, 26, 24, 3);
+
+        const trees = [
+            [-86, -82, 'pine'], [-104, -84, 'pine'], [-92, -102, 'oak'],
+            [ 88, -82, 'pine'], [ 106, -94, 'pine'], [ 94, -78, 'oak'],
+            [-86,  86, 'oak'],  [-102,  98, 'pine'], [-84, 104, 'oak'],
+            [ 88,  86, 'pine'], [ 104,  96, 'oak'],  [ 90, 106, 'pine'],
+            [-14, -102, 'oak'], [ 14, -104, 'pine'], [-15, 102, 'pine'], [ 15, 104, 'oak']
+        ];
+        trees.forEach(([tx, tz, type]) => buildVoxelTree(tx, tz, type));
+
+        // 10. BARRICADAS TÁTICAS
+        [
+            [-3.5, 0.5, -36], [-2.5, 0.5, -36], [-3.0, 1.5, -36],
+            [ 3.5, 0.5,  38], [ 3.5, 0.5,  39],
+            [-38,  0.5,  3.5], [ 38,  0.5, -3.5]
+        ].forEach(([cx, cy, cz]) => addBlock(cx, cy, cz, 1, 1, 1, Materials.crate, true));
+
+        // 11. FALÉSIAS / MONTANHAS DE PEDRA NO PERÍMETRO EXTERNO (Raio ~132)
+        for (let i = -132; i <= 132; i += 6) {
+            const h1 = 5 + ((Math.abs(i * 7) % 5));
+            const h2 = 5 + ((Math.abs(i * 11) % 5));
+            addBlock(i, h1 / 2, -133, 6.2, h1, 3, Materials.stone, true);
+            addBlock(i, h1 + 0.5, -133, 6.2, 1, 3, Materials.grassBlock, false);
+            addBlock(i, h2 / 2,  133, 6.2, h2, 3, Materials.stone, true);
+            addBlock(i, h2 + 0.5,  133, 6.2, 1, 3, Materials.grassBlock, false);
+
+            addBlock(-133, h2 / 2, i, 3, h2, 6.2, Materials.stone, true);
+            addBlock(-133, h2 + 0.5, i, 3, 1, 6.2, Materials.grassBlock, false);
+            addBlock( 133, h1 / 2, i, 3, h1, 6.2, Materials.stone, true);
+            addBlock( 133, h1 + 0.5, i, 3, 1, 6.2, Materials.grassBlock, false);
+        }
+    }
+
+    // ----------------------------------------------------------------------------
+    // 5. ARMA 3D EM PRIMEIRA PESSOA + LANTERNA TÁTICA ACOPLADA
+    // ----------------------------------------------------------------------------
+    const weaponPivot = new THREE.Group();
+    const weaponMeshGroup = new THREE.Group();
+    let muzzleFlashMesh = null;
+    let muzzlePointLight = null;
+    let boltMesh = null;
+    let tacticalFlashlight = null;
+    let flashlightTarget = null;
+
+    function buildFirstPersonWeapon() {
+        weaponPivot.position.set(0.30, -0.26, -0.48);
+        camera.add(weaponPivot);
+        weaponPivot.add(weaponMeshGroup);
+
+        const darkMetal = new THREE.MeshLambertMaterial({ color: 0x1f2937 });
+        const gunMetal = new THREE.MeshLambertMaterial({ color: 0x374151 });
+        const tanPolymer = new THREE.MeshLambertMaterial({ color: 0x92704a });
+        const chromeMat = new THREE.MeshLambertMaterial({ color: 0x9ca3af });
+        const redDotGlass = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35 });
+        const redDotReticle = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+        const laserGlow = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+        const gloveMat = new THREE.MeshLambertMaterial({ color: 0x292524 });
+        const sleeveMat = new THREE.MeshLambertMaterial({ color: 0x3f6212 });
+
+        // Upper & Lower Receiver
+        const upperReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.075, 0.38), gunMetal);
+        upperReceiver.position.set(0, 0.025, 0.02);
+        const lowerReceiver = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.065, 0.28), darkMetal);
+        lowerReceiver.position.set(0, -0.035, 0.05);
+        weaponMeshGroup.add(upperReceiver, lowerReceiver);
+
+        boltMesh = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.035, 0.11), chromeMat);
+        boltMesh.position.set(0.045, 0.025, -0.01);
+        weaponMeshGroup.add(boltMesh);
+
+        // Trilho Picatinny
+        for (let z = -0.32; z <= 0.18; z += 0.035) {
+            const rib = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.018, 0.02), darkMetal);
+            rib.position.set(0, 0.07, z);
+            weaponMeshGroup.add(rib);
+        }
+
+        // Mira Holográfica
+        const sightBase = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.022, 0.11), darkMetal);
+        sightBase.position.set(0, 0.088, 0.04);
+        const sightHoodLeft = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.06, 0.09), darkMetal);
+        sightHoodLeft.position.set(-0.032, 0.125, 0.04);
+        const sightHoodRight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.06, 0.09), darkMetal);
+        sightHoodRight.position.set(0.032, 0.125, 0.04);
+        const sightHoodTop = new THREE.Mesh(new THREE.BoxGeometry(0.076, 0.012, 0.09), darkMetal);
+        sightHoodTop.position.set(0, 0.155, 0.04);
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.048, 0.008), redDotGlass);
+        lens.position.set(0, 0.124, 0.04);
+        const dot = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.009, 0.01), redDotReticle);
+        dot.position.set(0, 0.124, 0.04);
+        weaponMeshGroup.add(sightBase, sightHoodLeft, sightHoodRight, sightHoodTop, lens, dot);
+
+        // Handguard Tan + Lanterna Tática Lateral Esquerda + Laser Direito
+        const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.085, 0.28), tanPolymer);
+        handguard.position.set(0, 0.015, -0.24);
+        weaponMeshGroup.add(handguard);
+
+        // Lanterna Tática acoplada no trilho lateral
+        const flashlightBody = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.038, 0.13), darkMetal);
+        flashlightBody.position.set(-0.064, 0.02, -0.28);
+        const flashlightLens = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.01), Materials.headlightGlow);
+        flashlightLens.position.set(-0.064, 0.02, -0.346);
+        weaponMeshGroup.add(flashlightBody, flashlightLens);
+
+        // SpotLight Real da Lanterna Tática
+        tacticalFlashlight = new THREE.SpotLight(0xfef9c3, 0, 42, Math.PI / 5.5, 0.45, 1.1);
+        tacticalFlashlight.position.set(-0.064, 0.02, -0.36);
+        flashlightTarget = new THREE.Object3D();
+        flashlightTarget.position.set(0, 0, -10);
+        weaponMeshGroup.add(tacticalFlashlight, flashlightTarget);
+        tacticalFlashlight.target = flashlightTarget;
+
+        // Laser PEQ
+        const laserBox = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.04, 0.09), darkMetal);
+        laserBox.position.set(0.062, 0.025, -0.28);
+        const laserDot = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.01), laserGlow);
+        laserDot.position.set(0.062, 0.025, -0.326);
+        weaponMeshGroup.add(laserBox, laserDot);
+
+        // Foregrip, Cano, Carregador, Coronha e Mãos
+        const foregrip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.085, 0.065), darkMetal);
+        foregrip.position.set(0, -0.065, -0.24);
+        foregrip.rotation.x = 0.25;
+        const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.036, 0.22), darkMetal);
+        barrel.position.set(0, 0.022, -0.46);
+        const muzzleBrake = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.048, 0.07), gunMetal);
+        muzzleBrake.position.set(0, 0.022, -0.58);
+        const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.045, 0.025), darkMetal);
+        frontSight.position.set(0, 0.085, -0.35);
+
+        const magUpper = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.11, 0.095), darkMetal);
+        magUpper.position.set(0, -0.10, -0.04);
+        magUpper.rotation.x = 0.15;
+        const magLower = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.11, 0.095), tanPolymer);
+        magLower.position.set(0, -0.19, -0.065);
+        magLower.rotation.x = 0.32;
+
+        const pistolGrip = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.13, 0.075), darkMetal);
+        pistolGrip.position.set(0, -0.11, 0.14);
+        pistolGrip.rotation.x = -0.26;
+        const stockTube = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, 0.18), gunMetal);
+        stockTube.position.set(0, 0.02, 0.27);
+        const stockBody = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.14, 0.14), tanPolymer);
+        stockBody.position.set(0, -0.015, 0.34);
+
+        const rightHand = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.095, 0.11), gloveMat);
+        rightHand.position.set(0.01, -0.11, 0.15);
+        const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.11, 0.26), sleeveMat);
+        rightArm.position.set(0.06, -0.17, 0.30);
+        rightArm.rotation.y = -0.25;
+        rightArm.rotation.x = 0.25;
+
+        const leftHand = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.085, 0.10), gloveMat);
+        leftHand.position.set(-0.035, -0.065, -0.23);
+        const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.10, 0.34), sleeveMat);
+        leftArm.position.set(-0.14, -0.15, -0.04);
+        leftArm.rotation.y = 0.38;
+        leftArm.rotation.x = 0.22;
+
+        weaponMeshGroup.add(
+            foregrip, barrel, muzzleBrake, frontSight,
+            magUpper, magLower, pistolGrip, stockTube, stockBody,
+            rightHand, rightArm, leftHand, leftArm
+        );
+
+        // Clarão de Disparo
+        muzzleFlashMesh = new THREE.Group();
+        const flashCore = new THREE.Mesh(
+            new THREE.BoxGeometry(0.16, 0.16, 0.22),
+            new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 })
+        );
+        const flashCross1 = new THREE.Mesh(
+            new THREE.BoxGeometry(0.32, 0.07, 0.08),
+            new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.85 })
+        );
+        const flashCross2 = new THREE.Mesh(
+            new THREE.BoxGeometry(0.07, 0.32, 0.08),
+            new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85 })
+        );
+        muzzleFlashMesh.add(flashCore, flashCross1, flashCross2);
+        muzzleFlashMesh.position.set(0, 0.022, -0.68);
+        muzzleFlashMesh.visible = false;
+        weaponMeshGroup.add(muzzleFlashMesh);
+
+        muzzlePointLight = new THREE.PointLight(0xfbbf24, 0, 16);
+        muzzlePointLight.position.set(0, 0.05, -0.85);
+        weaponMeshGroup.add(muzzlePointLight);
+    }
+
+    scene.add(camera);
+
+    // ----------------------------------------------------------------------------
+    // 6. ESTADO DO JOGADOR (SOBREVIVÊNCIA: FOME, SEDE, STAMINA, UPGRADES) E COLISÃO
+    // ----------------------------------------------------------------------------
+    const player = {
+        pos: new THREE.Vector3(0, 1.7, 10),
+        vel: new THREE.Vector3(0, 0, 0),
+        yaw: 0,
+        pitch: 0,
+        radius: 0.38,
+        height: 1.8,
+        onGround: true,
+        hp: 100,
+        maxHp: 100,
+        stamina: 100,
+        hunger: 100,
+        thirst: 100,
+        scrap: 0,
+        kills: 0,
+        weaponLevel: 1,
+        sprinting: false,
+        ads: false,
+        flashlightOn: false,
+        ammoClip: 30,
+        maxClip: 30,
+        ammoReserve: 120,
+        reloading: false,
+        reloadTimer: 0,
+        shootCooldown: 0,
+        recoilOffset: 0,
+        boltOffset: 0,
+        bobTimer: 0,
+        invulnTimer: 0
+    };
+
+    function resolveWorldCollision(x, footY, z, radius, height) {
+        const pMinX = x - radius;
+        const pMaxX = x + radius;
+        const pMinZ = z - radius;
+        const pMaxZ = z + radius;
+
+        let highestFloor = 0;
+        let blocked = false;
+
+        for (let i = 0; i < colliders.length; i++) {
+            const c = colliders[i];
+            if (pMaxX > c.minX && pMinX < c.maxX && pMaxZ > c.minZ && pMinZ < c.maxZ) {
+                if (c.maxY <= footY + 0.56) {
+                    if (c.maxY > highestFloor) highestFloor = c.maxY;
+                } else if (footY < c.maxY - 0.05 && footY + height > c.minY + 0.05) {
+                    blocked = true;
+                }
+            }
+        }
+        return { blocked, floorY: highestFloor };
+    }
+
+    // Identifica o nome do bairro/local atual baseado na coordenada (X, Z)
+    function getCurrentZoneName(x, z) {
+        if (Math.hypot(x, z) < 15) return 'Praça Central (Posto Seguro)';
+        if (x > 14 && x < 38 && z < -14 && z > -34) return 'Supermercado BLOCK MART';
+        if (x < -14 && x > -36 && z < -14 && z > -33) return 'Delegacia & Clínica';
+        if (x > 5 && z < -5) return 'Distrito Comercial Norte';
+        if (x < -5 && z < -5) return 'Centro Cívico Noroeste';
+        if (x < -5 && z > 5) return 'Subúrbio Residencial Oeste';
+        if (x > 5 && z > 5) return 'Parque & Subúrbio Leste';
+        return 'Avenidas da Cidade';
+    }
+
+    // ----------------------------------------------------------------------------
+    // 7. ZUMBIS DE MUNDO ABERTO E SUPRIMENTOS DE EXPLORAÇÃO (LOOT SPAWNS)
+    // ----------------------------------------------------------------------------
+    const zombies = [];
+    const worldLoot = [];
+    const particles = [];
+    const shellCasings = [];
+    const tracers = [];
+
+    function createZombieMesh(archetype) {
+        const root = new THREE.Group();
+
+        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.35), archetype.shirtMat);
+        torso.position.set(0, 1.05, 0);
+        torso.castShadow = true;
+        root.add(torso);
+
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), archetype.headMats);
+        head.position.set(0, 1.70, 0);
+        head.castShadow = true;
+        root.add(head);
+
+        if (archetype.hatType === 'police_cap') {
+            const capCrown = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.14, 0.6), new THREE.MeshLambertMaterial({ color: 0x1e3a8a }));
+            capCrown.position.set(0, 2.02, 0);
+            const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.06, 0.25), new THREE.MeshLambertMaterial({ color: 0x0f172a }));
+            capVisor.position.set(0, 1.95, 0.32);
+            root.add(capCrown, capVisor);
+        } else if (archetype.hatType === 'hard_hat') {
+            const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.62), new THREE.MeshLambertMaterial({ color: 0xfacc15 }));
+            helmet.position.set(0, 2.02, 0);
+            root.add(helmet);
+        } else if (archetype.hatType === 'army_helmet') {
+            const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.24, 0.62), new THREE.MeshLambertMaterial({ color: 0x365314 }));
+            helmet.position.set(0, 2.0, -0.02);
+            root.add(helmet);
+        }
+
+        const leftArmPivot = new THREE.Group();
+        leftArmPivot.position.set(-0.42, 1.32, 0);
+        const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), archetype.skinMat);
+        leftArm.position.set(0, -0.28, 0.25);
+        leftArm.rotation.x = -Math.PI / 2.15;
+        leftArm.castShadow = true;
+        leftArmPivot.add(leftArm);
+        root.add(leftArmPivot);
+
+        const rightArmPivot = new THREE.Group();
+        rightArmPivot.position.set(0.42, 1.32, 0);
+        const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), archetype.skinMat);
+        rightArm.position.set(0, -0.28, 0.25);
+        rightArm.rotation.x = -Math.PI / 2.15;
+        rightArm.castShadow = true;
+        rightArmPivot.add(rightArm);
+        root.add(rightArmPivot);
+
+        const leftLegPivot = new THREE.Group();
+        leftLegPivot.position.set(-0.16, 0.68, 0);
+        const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.68, 0.26), archetype.pantsMat);
+        leftLeg.position.set(0, -0.34, 0);
+        leftLeg.castShadow = true;
+        leftLegPivot.add(leftLeg);
+        root.add(leftLegPivot);
+
+        const rightLegPivot = new THREE.Group();
+        rightLegPivot.position.set(0.16, 0.68, 0);
+        const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.68, 0.26), archetype.pantsMat);
+        rightLeg.position.set(0, -0.34, 0);
+        rightLeg.castShadow = true;
+        rightLegPivot.add(rightLeg);
+        root.add(rightLegPivot);
+
+        return { root, head, torso, leftArmPivot, rightArmPivot, leftLegPivot, rightLegPivot };
+    }
+
+    // Popula a cidade aberta com zumbis patrulhando ruas, bairros e arredores
+    function spawnCityZombie(nearPlayer = true) {
+        let sx = 0, sz = 0;
+        for (let attempt = 0; attempt < 15; attempt++) {
+            if (nearPlayer) {
+                const angle = Math.random() * Math.PI * 2;
+                const dist = 24 + Math.random() * 55;
+                sx = THREE.MathUtils.clamp(player.pos.x + Math.cos(angle) * dist, -118, 118);
+                sz = THREE.MathUtils.clamp(player.pos.z + Math.sin(angle) * dist, -118, 118);
+            } else {
+                sx = (Math.random() - 0.5) * 220;
+                sz = (Math.random() - 0.5) * 220;
+            }
+            // Não spawna dentro da Praça Central (zona segura inicial) ou dentro de paredes
+            if (Math.hypot(sx, sz) < 18) continue;
+            const col = resolveWorldCollision(sx, 0, sz, 0.45, 1.8);
+            if (!col.blocked && col.floorY < 0.3) break;
+        }
+
+        const archetype = ZombieArchetypes[Math.floor(Math.random() * ZombieArchetypes.length)];
+        const rig = createZombieMesh(archetype);
+        rig.root.position.set(sx, 0, sz);
+        scene.add(rig.root);
+
+        const dayScale = 1 + (timeSystem.day - 1) * 0.14;
+        const maxHp = Math.round(80 * archetype.hpMult * dayScale);
+        const baseSpeed = (2.3 + Math.random() * 0.45) * archetype.speedMult;
+
+        zombies.push({
+            rig,
+            archetype,
+            pos: rig.root.position,
+            hp: maxHp,
+            maxHp,
+            baseSpeed,
+            walkPhase: Math.random() * Math.PI * 2,
+            wanderAngle: Math.random() * Math.PI * 2,
+            wanderTimer: 2 + Math.random() * 4,
+            hurtTimer: 0,
+            dead: false,
+            deathTimer: 0,
+            attackCooldown: 0,
+            groanTimer: 3 + Math.random() * 7
+        });
+    }
+
+    // Itens de Sobrevivência espalhados pela cidade, lojas, casas e telhados
+    const LootDefinitions = {
+        food:   { color: 0xf97316, label: '🍖 Ração Enlatada (+35 Fome, +10 Vida)' },
+        water:  { color: 0x38bdf8, label: '💧 Garrafa de Água (+40 Sede, +30 Stamina)' },
+        medkit: { color: 0xef4444, label: '🩹 Kit Médico (+40 Vida)' },
+        ammo:   { color: 0xfacc15, label: '🔫 Caixa de Munição (+45 Balas)' },
+        scrap:  { color: 0xa855f7, label: '⚙️ Sucata Tática (+2 Sucata)' }
+    };
+
+    function spawnLootItem(x, y, z, type) {
+        const def = LootDefinitions[type];
+        const geom = new THREE.BoxGeometry(0.45, 0.45, 0.45);
+        const mat = new THREE.MeshLambertMaterial({ color: def.color, emissive: def.color, emissiveIntensity: 0.25 });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.position.set(x, y + 0.45, z);
+        scene.add(mesh);
+
+        worldLoot.push({
+            mesh,
+            baseY: y + 0.45,
+            type,
+            phase: Math.random() * Math.PI * 2
+        });
+    }
+
+    function populateCityLoot() {
+        worldLoot.forEach(l => scene.remove(l.mesh));
+        worldLoot.length = 0;
+
+        // Suprimentos no Supermercado BLOCK MART
+        spawnLootItem(22, 0.2, -26, 'food');
+        spawnLootItem(26, 0.2, -26, 'water');
+        spawnLootItem(30, 0.2, -26, 'food');
+        spawnLootItem(20, 0.2, -29, 'scrap');
+        spawnLootItem(32, 0.2, -29, 'ammo');
+
+        // Delegacia & Clínica
+        spawnLootItem(-25, 0.2, -27, 'medkit');
+        spawnLootItem(-29, 0.2, -27, 'ammo');
+        spawnLootItem(-26, 4.6, -24, 'scrap'); // Telhado / Heliponto
+
+        // Prédios Multi-andares e Telhados
+        spawnLootItem(-41, 4.4, -44, 'food');
+        spawnLootItem(-41, 8.6, -41, 'scrap');
+        spawnLootItem(-39, 8.6, -39, 'ammo');
+
+        spawnLootItem(41, 4.4, -44, 'water');
+        spawnLootItem(41, 8.6, -41, 'medkit');
+        spawnLootItem(39, 8.6, -39, 'scrap');
+
+        // Casas do Subúrbio
+        spawnLootItem(-22, 0.2, 22, 'food');
+        spawnLootItem(-38, 0.2, 22, 'water');
+        spawnLootItem(-22, 0.2, 38, 'medkit');
+        spawnLootItem(-38, 0.2, 38, 'scrap');
+        spawnLootItem( 22, 0.2, 22, 'water');
+        spawnLootItem( 38, 0.2, 22, 'ammo');
+
+        // Ruas e Bairros Externos
+        spawnLootItem(-3, 0.1, -35, 'ammo');
+        spawnLootItem( 4, 0.1,  37, 'scrap');
+        spawnLootItem(-78, 4.4, -28, 'ammo');
+        spawnLootItem(-78, 8.6, -28, 'scrap');
+        spawnLootItem( 80, 0.2,  26, 'food');
+        spawnLootItem( 80, 0.2,  30, 'water');
+    }
+
+    function spawnVoxelParticles(pos, colorHex, count = 7) {
+        const geom = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+        const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+        for (let i = 0; i < count; i++) {
+            const mesh = new THREE.Mesh(geom, mat);
+            mesh.position.copy(pos);
+            scene.add(mesh);
+            particles.push({
+                mesh,
+                vel: new THREE.Vector3((Math.random() - 0.5) * 4.5, 1.5 + Math.random() * 3.5, (Math.random() - 0.5) * 4.5),
+                life: 0.45 + Math.random() * 0.25
+            });
+        }
+    }
+
+    function ejectShellCasing() {
+        const casing = new THREE.Mesh(
+            new THREE.BoxGeometry(0.025, 0.025, 0.06),
+            new THREE.MeshLambertMaterial({ color: 0xfacc15 })
+        );
+        const worldPos = new THREE.Vector3();
+        boltMesh.getWorldPosition(worldPos);
+        casing.position.copy(worldPos);
+        scene.add(casing);
+
+        const rightDir = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        shellCasings.push({
+            mesh: casing,
+            vel: new THREE.Vector3(rightDir.x * (1.8 + Math.random()), 1.6 + Math.random() * 0.8, rightDir.z * (1.8 + Math.random())),
+            life: 0.65
+        });
+    }
+
+    function spawnBulletTracer(endPoint) {
+        const startPoint = new THREE.Vector3();
+        muzzleFlashMesh.getWorldPosition(startPoint);
+        const dist = startPoint.distanceTo(endPoint);
+        if (dist < 1) return;
+
+        const geom = new THREE.BoxGeometry(0.03, 0.03, dist);
+        const mat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.75 });
+        const tracer = new THREE.Mesh(geom, mat);
+        tracer.position.lerpVectors(startPoint, endPoint, 0.5);
+        tracer.lookAt(endPoint);
+        scene.add(tracer);
+        tracers.push({ mesh: tracer, life: 0.07 });
+    }
+
+    // ----------------------------------------------------------------------------
+    // 8. MECÂNICA DE TIRO, BANCADA DE SOBREVIVÊNCIA E LANTERNA
+    // ----------------------------------------------------------------------------
+    const gameState = {
+        running: false,
+        gameOver: false,
+        modalOpen: false,
+        spawnTimer: 0
+    };
+
+    const raycaster = new THREE.Raycaster();
+
+    function showBanner(title, sub) {
+        const banner = document.getElementById('center-banner');
+        document.getElementById('banner-title').textContent = title;
+        document.getElementById('banner-sub').textContent = sub;
+        banner.style.opacity = '1';
+        clearTimeout(banner._hideTimeout);
+        banner._hideTimeout = setTimeout(() => {
+            banner.style.opacity = '0';
+        }, 2800);
+    }
+
+    function toggleFlashlight(forceState = null) {
+        player.flashlightOn = forceState !== null ? forceState : !player.flashlightOn;
+        if (tacticalFlashlight) {
+            tacticalFlashlight.intensity = player.flashlightOn ? 3.2 : 0;
+        }
+        const btn = document.getElementById('btn-flashlight');
+        btn.classList.toggle('ring-4', player.flashlightOn);
+        btn.classList.toggle('ring-yellow-200', player.flashlightOn);
+        sound.playClick();
+    }
+
+    function triggerReload() {
+        if (player.reloading || player.ammoClip === player.maxClip || player.ammoReserve <= 0) return;
+        player.reloading = true;
+        player.reloadTimer = 1.25;
+        player.ads = false;
+        document.getElementById('btn-ads').classList.remove('ring-4', 'ring-purple-300');
+        sound.playReload();
+        document.getElementById('reload-hint').classList.remove('hidden');
+        updateHUD();
+    }
+
+    function shootWeapon() {
+        if (!gameState.running || gameState.gameOver || gameState.modalOpen || player.reloading || player.shootCooldown > 0) return;
+
+        if (player.ammoClip <= 0) {
+            sound.playEmpty();
+            if (player.ammoReserve > 0) triggerReload();
+            return;
+        }
+
+        player.ammoClip--;
+        player.shootCooldown = 0.14;
+        player.recoilOffset = player.ads ? 0.065 : 0.11;
+        player.boltOffset = 0.07;
+        player.pitch = Math.min(Math.PI / 2.2, player.pitch + (player.ads ? 0.008 : 0.014));
+
+        sound.playShoot();
+        ejectShellCasing();
+
+        if (muzzleFlashMesh) {
+            muzzleFlashMesh.visible = true;
+            muzzleFlashMesh.rotation.z = Math.random() * Math.PI;
+            if (muzzlePointLight) muzzlePointLight.intensity = 2.6;
+            setTimeout(() => {
+                if (muzzleFlashMesh) muzzleFlashMesh.visible = false;
+                if (muzzlePointLight) muzzlePointLight.intensity = 0;
+            }, 45);
+        }
+
+        raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+
+        const zombieTargets = [];
+        zombies.forEach((z, idx) => {
+            if (!z.dead) {
+                z.rig.head.userData = { zombieIndex: idx, isHead: true };
+                z.rig.torso.userData = { zombieIndex: idx, isHead: false };
+                z.rig.leftArmPivot.children[0].userData = { zombieIndex: idx, isHead: false };
+                z.rig.rightArmPivot.children[0].userData = { zombieIndex: idx, isHead: false };
+                z.rig.leftLegPivot.children[0].userData = { zombieIndex: idx, isHead: false };
+                z.rig.rightLegPivot.children[0].userData = { zombieIndex: idx, isHead: false };
+
+                zombieTargets.push(
+                    z.rig.head, z.rig.torso,
+                    z.rig.leftArmPivot.children[0], z.rig.rightArmPivot.children[0],
+                    z.rig.leftLegPivot.children[0], z.rig.rightLegPivot.children[0]
+                );
+            }
+        });
+
+        const hits = raycaster.intersectObjects([...zombieTargets, ...worldGroup.children], false);
+
+        if (hits.length > 0) {
+            const firstHit = hits[0];
+            spawnBulletTracer(firstHit.point);
+            const data = firstHit.object.userData;
+
+            if (data && typeof data.zombieIndex === 'number') {
+                const zombie = zombies[data.zombieIndex];
+                if (zombie && !zombie.dead) {
+                    const dmgMult = 1 + (player.weaponLevel - 1) * 0.2;
+                    const damage = Math.round((data.isHead ? 82 : 38) * dmgMult);
+                    zombie.hp -= damage;
+                    zombie.hurtTimer = 0.16;
+
+                    const pushDir = new THREE.Vector3().subVectors(zombie.pos, player.pos).setY(0).normalize();
+                    const nextX = zombie.pos.x + pushDir.x * 0.42;
+                    const nextZ = zombie.pos.z + pushDir.z * 0.42;
+                    const col = resolveWorldCollision(nextX, zombie.pos.y, nextZ, 0.35, 1.8);
+                    if (!col.blocked) {
+                        zombie.pos.x = nextX;
+                        zombie.pos.z = nextZ;
+                    }
+
+                    sound.playZombieHit();
+                    spawnVoxelParticles(firstHit.point, data.isHead ? 0xdc2626 : 0x4d7c0f, data.isHead ? 12 : 7);
+
+                    const ch = document.getElementById('crosshair');
+                    ch.classList.add('hit-active');
+                    clearTimeout(ch._hitTimeout);
+                    ch._hitTimeout = setTimeout(() => ch.classList.remove('hit-active'), 110);
+
+                    if (zombie.hp <= 0) {
+                        zombie.dead = true;
+                        zombie.deathTimer = 0;
+                        player.kills++;
+                        // Drop dinâmico ao abater zumbi (maior chance à noite!)
+                        const dropRoll = Math.random();
+                        const nightBonus = timeSystem.isNight ? 0.15 : 0;
+                        if (dropRoll < 0.28 + nightBonus) spawnLootItem(zombie.pos.x, zombie.pos.y, zombie.pos.z, 'ammo');
+                        else if (dropRoll < 0.48 + nightBonus) spawnLootItem(zombie.pos.x, zombie.pos.y, zombie.pos.z, 'scrap');
+                        else if (dropRoll < 0.60) spawnLootItem(zombie.pos.x, zombie.pos.y, zombie.pos.z, 'food');
+                    }
+                }
+            } else {
+                spawnVoxelParticles(firstHit.point, 0xd6d3d1, 5);
+            }
+        } else {
+            const farPoint = new THREE.Vector3(0, 0, -60).applyMatrix4(camera.matrixWorld);
+            spawnBulletTracer(farPoint);
+        }
+
+        if (player.ammoClip === 0 && player.ammoReserve > 0) {
+            triggerReload();
+        }
+        updateHUD();
+    }
+
+    // Modal da Bancada de Sobrevivência
+    const wbModal = document.getElementById('workbench-modal');
+    function openWorkbench() {
+        gameState.modalOpen = true;
+        input.isShooting = false;
+        if (document.pointerLockElement) document.exitPointerLock();
+        updateWorkbenchUI();
+        wbModal.classList.remove('hidden');
+        wbModal.classList.add('flex');
+    }
+
+    function closeWorkbench() {
+        gameState.modalOpen = false;
+        wbModal.classList.add('hidden');
+        wbModal.classList.remove('flex');
+    }
+
+    function updateWorkbenchUI() {
+        document.getElementById('wb-scrap').textContent = player.scrap;
+        document.getElementById('wb-gun-lvl').textContent = player.weaponLevel;
+        document.getElementById('wb-upg-cost').textContent = `${3 + player.weaponLevel * 2} ⚙️`;
+    }
+
+    document.getElementById('btn-interact').addEventListener('click', openWorkbench);
+    document.getElementById('wb-close').addEventListener('click', closeWorkbench);
+
+    document.getElementById('craft-ammo').addEventListener('click', () => {
+        if (player.scrap >= 2) {
+            player.scrap -= 2;
+            player.ammoReserve += 60;
+            sound.playPickup();
+            updateWorkbenchUI();
+            updateHUD();
+        } else sound.playEmpty();
+    });
+
+    document.getElementById('craft-medkit').addEventListener('click', () => {
+        if (player.scrap >= 3) {
+            player.scrap -= 3;
+            player.hp = Math.min(player.maxHp, player.hp + 50);
+            player.hunger = Math.min(100, player.hunger + 50);
+            player.thirst = Math.min(100, player.thirst + 50);
+            sound.playPickup();
+            updateWorkbenchUI();
+            updateHUD();
+        } else sound.playEmpty();
+    });
+
+    document.getElementById('craft-upgrade').addEventListener('click', () => {
+        const cost = 3 + player.weaponLevel * 2;
+        if (player.scrap >= cost) {
+            player.scrap -= cost;
+            player.weaponLevel++;
+            player.maxClip += 5;
+            player.ammoClip = player.maxClip;
+            sound.playReload();
+            updateWorkbenchUI();
+            updateHUD();
+        } else sound.playEmpty();
+    });
+
+    document.getElementById('wb-sleep').addEventListener('click', () => {
+        if (timeSystem.hour >= 18.0 || timeSystem.hour < 6.0) {
+            if (timeSystem.hour >= 18.0) timeSystem.day++;
+            timeSystem.hour = 6.5;
+            player.stamina = 100;
+            closeWorkbench();
+            populateCityLoot(); // Reabastece suprimentos da cidade ao amanhecer
+            showBanner(`DIA ${timeSystem.day} • 06:30`, 'Você descansou até o amanhecer. Suprimentos reabastecidos!');
+            updateHUD();
+        } else {
+            showBanner('AINDA É DIA', 'Você só pode descansar ao entardecer ou à noite (após 18:00).');
+        }
+    });
+
+    // ----------------------------------------------------------------------------
+    // 9. CONTROLES MULTI-TOUCH MOBILE E PC
+    // ----------------------------------------------------------------------------
+    const input = { moveX: 0, moveY: 0, isShooting: false, keys: {} };
+
+    const joystickZone = document.getElementById('joystick-zone');
+    const joystickKnob = document.getElementById('joystick-knob');
+    let joystickTouchId = null;
+    const maxJoyRadius = 42;
+
+    function updateJoystick(clientX, clientY) {
+        const rect = joystickZone.getBoundingClientRect();
+        const centerX = rect.left + rect.width / 2;
+        const centerY = rect.top + rect.height / 2;
+        let dx = clientX - centerX;
+        let dy = clientY - centerY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxJoyRadius) {
+            dx = (dx / dist) * maxJoyRadius;
+            dy = (dy / dist) * maxJoyRadius;
+        }
+        joystickKnob.style.transform = `translate(${dx}px, ${dy}px)`;
+        input.moveX = dx / maxJoyRadius;
+        input.moveY = dy / maxJoyRadius;
+    }
+
+    function resetJoystick() {
+        joystickTouchId = null;
+        joystickKnob.style.transform = 'translate(0px, 0px)';
+        input.moveX = 0;
+        input.moveY = 0;
+    }
+
+    joystickZone.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (joystickTouchId === null && e.changedTouches.length > 0) {
+            const t = e.changedTouches[0];
+            joystickTouchId = t.identifier;
+            updateJoystick(t.clientX, t.clientY);
+        }
+    }, { passive: false });
+
+    joystickZone.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            const t = e.changedTouches[i];
+            if (t.identifier === joystickTouchId) {
+                updateJoystick(t.clientX, t.clientY);
+                break;
+            }
+        }
+    }, { passive: false });
+
+    joystickZone.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            if (e.changedTouches[i].identifier === joystickTouchId) {
+                resetJoystick();
+                break;
+            }
+        }
+    }, { passive: false });
+    joystickZone.addEventListener('touchcancel', resetJoystick);
+
+    let lookTouchId = null;
+    let lastLookX = 0;
+    let lastLookY = 0;
+
+    canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        if (!gameState.running || gameState.gameOver || gameState.modalOpen) return;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            const t = e.changedTouches[i];
+            if (lookTouchId === null && t.identifier !== joystickTouchId) {
+                lookTouchId = t.identifier;
+                lastLookX = t.clientX;
+                lastLookY = t.clientY;
+                break;
+            }
+        }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (!gameState.running || gameState.gameOver || gameState.modalOpen) return;
+        const sens = player.ads ? 0.0028 : 0.0052;
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            const t = e.changedTouches[i];
+            if (t.identifier === lookTouchId) {
+                const dx = t.clientX - lastLookX;
+                const dy = t.clientY - lastLookY;
+                lastLookX = t.clientX;
+                lastLookY = t.clientY;
+                player.yaw -= dx * sens;
+                player.pitch -= dy * sens;
+                player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, player.pitch));
+                break;
+            }
+        }
+    }, { passive: false });
+
+    function endLookTouch(e) {
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            if (e.changedTouches[i].identifier === lookTouchId) {
+                lookTouchId = null;
+                break;
+            }
+        }
+    }
+    canvas.addEventListener('touchend', endLookTouch);
+    canvas.addEventListener('touchcancel', endLookTouch);
+
+    // Botões de Ação Mobile
+    const btnShoot = document.getElementById('btn-shoot');
+    const btnFlashlight = document.getElementById('btn-flashlight');
+    const btnAds = document.getElementById('btn-ads');
+    const btnSprint = document.getElementById('btn-sprint');
+    const btnReload = document.getElementById('btn-reload');
+    const btnJump = document.getElementById('btn-jump');
+
+    const startShooting = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        input.isShooting = true;
+        btnShoot.classList.add('pressed');
+        shootWeapon();
+    };
+    const stopShooting = (e) => {
+        if (e) e.preventDefault();
+        input.isShooting = false;
+        btnShoot.classList.remove('pressed');
+    };
+    btnShoot.addEventListener('touchstart', startShooting, { passive: false });
+    btnShoot.addEventListener('touchend', stopShooting, { passive: false });
+    btnShoot.addEventListener('touchcancel', stopShooting);
+    btnShoot.addEventListener('mousedown', startShooting);
+    window.addEventListener('mouseup', stopShooting);
+
+    btnFlashlight.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); toggleFlashlight(); }, { passive: false });
+    btnFlashlight.addEventListener('click', () => toggleFlashlight());
+
+    function toggleAds() {
+        if (player.reloading) return;
+        player.ads = !player.ads;
+        if (player.ads) {
+            player.sprinting = false;
+            btnSprint.classList.remove('ring-4', 'ring-amber-300');
+        }
+        btnAds.classList.toggle('ring-4', player.ads);
+        btnAds.classList.toggle('ring-purple-300', player.ads);
+    }
+    btnAds.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); toggleAds(); }, { passive: false });
+    btnAds.addEventListener('click', toggleAds);
+
+    const toggleSprintFn = () => {
+        player.sprinting = !player.sprinting;
+        if (player.sprinting) {
+            player.ads = false;
+            btnAds.classList.remove('ring-4', 'ring-purple-300');
+        }
+        btnSprint.classList.toggle('ring-4', player.sprinting);
+        btnSprint.classList.toggle('ring-amber-300', player.sprinting);
+    };
+    btnSprint.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); toggleSprintFn(); }, { passive: false });
+    btnSprint.addEventListener('click', toggleSprintFn);
+
+    function doJump() {
+        if (player.onGround && gameState.running && !gameState.gameOver && !gameState.modalOpen) {
+            player.vel.y = 7.6;
+            player.onGround = false;
+        }
+    }
+    btnJump.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); doJump(); }, { passive: false });
+    btnJump.addEventListener('click', doJump);
+
+    btnReload.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); triggerReload(); }, { passive: false });
+    btnReload.addEventListener('click', triggerReload);
+
+    window.addEventListener('keydown', (e) => {
+        input.keys[e.code] = true;
+        if (e.code === 'Space') doJump();
+        if (e.code === 'KeyR') triggerReload();
+        if (e.code === 'KeyF') toggleFlashlight();
+        if (e.code === 'KeyE') {
+            if (gameState.modalOpen) closeWorkbench();
+            else if (player.pos.distanceTo(workbenchPos) < 3.6) openWorkbench();
+        }
+        if (e.code === 'KeyQ') toggleAds();
+        if (e.code === 'ShiftLeft') { player.sprinting = true; player.ads = false; }
+    });
+    window.addEventListener('keyup', (e) => {
+        input.keys[e.code] = false;
+        if (e.code === 'ShiftLeft') player.sprinting = false;
+    });
+
+    canvas.addEventListener('click', () => {
+        if (gameState.running && !gameState.gameOver && !gameState.modalOpen && canvas.requestPointerLock) {
+            if (!('ontouchstart' in window)) canvas.requestPointerLock();
+        }
+    });
+
+    document.addEventListener('mousemove', (e) => {
+        if (document.pointerLockElement === canvas && gameState.running && !gameState.gameOver && !gameState.modalOpen) {
+            const sens = player.ads ? 0.0014 : 0.0024;
+            player.yaw -= e.movementX * sens;
+            player.pitch -= e.movementY * sens;
+            player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, player.pitch));
+        }
+    });
+
+    canvas.addEventListener('mousedown', (e) => {
+        if (document.pointerLockElement === canvas) {
+            if (e.button === 0) { input.isShooting = true; shootWeapon(); }
+            else if (e.button === 2) toggleAds();
+        }
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    const muteBtn = document.getElementById('mute-btn');
+    muteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isMuted = sound.toggleMute();
+        muteBtn.textContent = isMuted ? '🔇' : '🔊';
+    });
+
+    // ----------------------------------------------------------------------------
+    // 10. HUD, MINIMAPA RADAR URBANO E CICLO DE VIDA DO JOGO
+    // ----------------------------------------------------------------------------
+    const minimapCanvas = document.getElementById('minimap-canvas');
+    const minimapCtx = minimapCanvas.getContext('2d');
+
+    function drawMinimap() {
+        const w = minimapCanvas.width;
+        const h = minimapCanvas.height;
+        const cx = w / 2;
+        const cy = h / 2;
+        const scale = 0.95;
+
+        minimapCtx.clearRect(0, 0, w, h);
+        minimapCtx.fillStyle = '#14532d';
+        minimapCtx.fillRect(0, 0, w, h);
+
+        minimapCtx.save();
+        minimapCtx.translate(cx, cy);
+        minimapCtx.rotate(player.yaw);
+        minimapCtx.translate(-player.pos.x * scale, -player.pos.z * scale);
+
+        // Malha viária da cidade no radar
+        minimapCtx.fillStyle = '#334155';
+        minimapCtx.fillRect(-5.5 * scale, -125 * scale, 11 * scale, 250 * scale);
+        minimapCtx.fillRect(-125 * scale, -5.5 * scale, 250 * scale, 11 * scale);
+        minimapCtx.fillRect(-60.5 * scale, -105 * scale, 9 * scale, 210 * scale);
+        minimapCtx.fillRect( 51.5 * scale, -105 * scale, 9 * scale, 210 * scale);
+        minimapCtx.fillRect(-105 * scale, -60.5 * scale, 210 * scale, 9 * scale);
+        minimapCtx.fillRect(-105 * scale,  51.5 * scale, 210 * scale, 9 * scale);
+
+        // Prédios e Casas principais
+        minimapCtx.fillStyle = '#94a3b8';
+        [
+            [17, -31, 18, 14], [34, -48, 14, 14],
+            [-33, -30, 16, 12], [-48, -48, 14, 14],
+            [-27, 17, 10, 10], [-43, 18, 10, 8], [-27, 33, 10, 10], [-43, 34, 10, 8],
+            [17, 17, 10, 10], [33, 18, 10, 8],
+            [-85, -35, 14, 14], [71, 21, 18, 14]
+        ].forEach(([bx, bz, bw, bd]) => {
+            minimapCtx.fillRect(bx * scale, bz * scale, bw * scale, bd * scale);
+        });
+
+        // Posto Seguro (Quadrado Verde/Ciano na Praça Central)
+        minimapCtx.fillStyle = '#10b981';
+        minimapCtx.fillRect((workbenchPos.x - 2) * scale, (workbenchPos.z - 2) * scale, 4 * scale, 4 * scale);
+
+        // Suprimentos (Pontos Amarelos/Ciano)
+        worldLoot.forEach(l => {
+            minimapCtx.fillStyle = l.type === 'medkit' ? '#f87171' : (l.type === 'water' ? '#38bdf8' : '#facc15');
+            minimapCtx.beginPath();
+            minimapCtx.arc(l.mesh.position.x * scale, l.mesh.position.z * scale, 2.2, 0, Math.PI * 2);
+            minimapCtx.fill();
+        });
+
+        // Zumbis (Pontos Vermelhos)
+        zombies.forEach(z => {
+            if (z.dead) return;
+            minimapCtx.fillStyle = '#ef4444';
+            minimapCtx.beginPath();
+            minimapCtx.arc(z.pos.x * scale, z.pos.z * scale, 2.5, 0, Math.PI * 2);
+            minimapCtx.fill();
+        });
+
+        minimapCtx.restore();
+
+        // Seta do Jogador no Centro
+        minimapCtx.fillStyle = '#38bdf8';
+        minimapCtx.beginPath();
+        minimapCtx.moveTo(cx, cy - 6);
+        minimapCtx.lineTo(cx - 4.5, cy + 5);
+        minimapCtx.lineTo(cx, cy + 2.5);
+        minimapCtx.lineTo(cx + 4.5, cy + 5);
+        minimapCtx.closePath();
+        minimapCtx.fill();
+    }
+
+    function updateHUD() {
+        const hpPct = Math.max(0, (player.hp / player.maxHp) * 100);
+        document.getElementById('hp-bar').style.width = `${hpPct}%`;
+        document.getElementById('hp-text').textContent = Math.ceil(player.hp);
+        document.getElementById('stamina-bar').style.width = `${player.stamina}%`;
+
+        document.getElementById('hunger-bar').style.width = `${player.hunger}%`;
+        document.getElementById('hunger-text').textContent = `${Math.ceil(player.hunger)}%`;
+        document.getElementById('thirst-bar').style.width = `${player.thirst}%`;
+        document.getElementById('thirst-text').textContent = `${Math.ceil(player.thirst)}%`;
+
+        // Relógio 24h
+        const hrs = Math.floor(timeSystem.hour);
+        const mins = Math.floor((timeSystem.hour - hrs) * 60);
+        document.getElementById('clock-text').textContent = `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+        document.getElementById('time-icon').textContent = timeSystem.isNight ? '🌙' : (hrs >= 17 || hrs < 7 ? '🌅' : '☀️');
+        document.getElementById('day-label').textContent = `DIA ${timeSystem.day}`;
+        document.getElementById('zone-label').textContent = getCurrentZoneName(player.pos.x, player.pos.z);
+
+        document.getElementById('scrap-text').textContent = player.scrap;
+        document.getElementById('kills-text').textContent = player.kills;
+
+        document.getElementById('weapon-name').textContent = `CARABINA M4 • NV.${player.weaponLevel}`;
+        document.getElementById('ammo-clip').textContent = player.ammoClip;
+        document.getElementById('ammo-reserve').textContent = player.ammoReserve;
+    }
+
+    function flashScreen(elementId) {
+        const el = document.getElementById(elementId);
+        el.style.opacity = '1';
+        clearTimeout(el._t);
+        el._t = setTimeout(() => { el.style.opacity = '0'; }, 200);
+    }
+
+    function triggerGameOver(reason = 'Os infectados cercaram você na cidade...') {
+        gameState.gameOver = true;
+        gameState.running = false;
+        input.isShooting = false;
+        closeWorkbench();
+        if (document.pointerLockElement) document.exitPointerLock();
+
+        document.getElementById('death-reason').textContent = reason;
+        document.getElementById('final-days').textContent = timeSystem.day;
+        document.getElementById('final-kills').textContent = player.kills;
+
+        const goScreen = document.getElementById('gameover-screen');
+        goScreen.classList.remove('hidden');
+        goScreen.classList.add('flex');
+    }
+
+    function resetAndStartGame() {
+        sound.init();
+
+        zombies.forEach(z => scene.remove(z.rig.root));
+        zombies.length = 0;
+        particles.forEach(p => scene.remove(p.mesh));
+        particles.length = 0;
+        shellCasings.forEach(s => scene.remove(s.mesh));
+        shellCasings.length = 0;
+        tracers.forEach(t => scene.remove(t.mesh));
+        tracers.length = 0;
+
+        player.pos.set(0, 1.7, 10);
+        player.vel.set(0, 0, 0);
+        player.yaw = 0;
+        player.pitch = 0;
+        player.hp = 100;
+        player.stamina = 100;
+        player.hunger = 100;
+        player.thirst = 100;
+        player.scrap = 0;
+        player.kills = 0;
+        player.weaponLevel = 1;
+        player.maxClip = 30;
+        player.ammoClip = 30;
+        player.ammoReserve = 120;
+        player.sprinting = false;
+        player.ads = false;
+        player.reloading = false;
+        player.reloadTimer = 0;
+        player.invulnTimer = 0;
+        toggleFlashlight(false);
+
+        timeSystem.hour = 8.5;
+        timeSystem.day = 1;
+
+        btnSprint.classList.remove('ring-4', 'ring-amber-300');
+        btnAds.classList.remove('ring-4', 'ring-purple-300');
+        document.getElementById('reload-hint').classList.add('hidden');
+
+        gameState.gameOver = false;
+        gameState.modalOpen = false;
+        gameState.running = true;
+
+        document.getElementById('start-screen').classList.add('hidden');
+        const goScreen = document.getElementById('gameover-screen');
+        goScreen.classList.add('hidden');
+        goScreen.classList.remove('flex');
+
+        populateCityLoot();
+        for (let i = 0; i < 16; i++) spawnCityZombie(false);
+
+        showBanner('DIA 1 • 08:30', 'Explore prédios, lojas e casas. Sobreviva ao ciclo dia e noite!');
+        updateHUD();
+    }
+
+    document.getElementById('start-btn').addEventListener('click', resetAndStartGame);
+    document.getElementById('restart-btn').addEventListener('click', resetAndStartGame);
+
+    // ----------------------------------------------------------------------------
+    // 11. LOOP PRINCIPAL DE SIMULAÇÃO E RENDERIZAÇÃO
+    // ----------------------------------------------------------------------------
+    let lastTime = performance.now();
+
+    function updatePlayer(dt) {
+        if (player.shootCooldown > 0) player.shootCooldown -= dt;
+        if (player.invulnTimer > 0) player.invulnTimer -= dt;
+        if (input.isShooting) shootWeapon();
+
+        // Metabolismo de Sobrevivência (Fome e Sede gradual)
+        player.hunger = Math.max(0, player.hunger - 0.38 * dt);
+        player.thirst = Math.max(0, player.thirst - 0.52 * dt);
+
+        if (player.hunger === 0 || player.thirst === 0) {
+            player.hp = Math.max(0, player.hp - 1.8 * dt);
+            if (player.hp <= 0) {
+                triggerGameOver(player.thirst === 0 ? 'Você sucumbiu à desidratação!' : 'Você sucumbiu à fome!');
+                return;
+            }
+        }
+
+        // Proximidade com o Posto de Sobrevivência (Bancada na Praça Central)
+        const distToBench = Math.hypot(player.pos.x - workbenchPos.x, player.pos.z - workbenchPos.z);
+        const promptEl = document.getElementById('interact-prompt');
+        if (distToBench < 3.4 && !gameState.modalOpen) {
+            promptEl.classList.remove('hidden');
+        } else {
+            promptEl.classList.add('hidden');
+        }
+
+        // Recarga
+        if (player.reloading) {
+            player.reloadTimer -= dt;
+            if (player.reloadTimer <= 0) {
+                const needed = player.maxClip - player.ammoClip;
+                const transfer = Math.min(needed, player.ammoReserve);
+                player.ammoClip += transfer;
+                player.ammoReserve -= transfer;
+                player.reloading = false;
+                document.getElementById('reload-hint').classList.add('hidden');
+                updateHUD();
+            }
+        }
+
+        let forwardInput = -input.moveY;
+        let rightInput = input.moveX;
+        if (input.keys['KeyW'] || input.keys['ArrowUp']) forwardInput += 1;
+        if (input.keys['KeyS'] || input.keys['ArrowDown']) forwardInput -= 1;
+        if (input.keys['KeyD'] || input.keys['ArrowRight']) rightInput += 1;
+        if (input.keys['KeyA'] || input.keys['ArrowLeft']) rightInput -= 1;
+
+        const mag = Math.hypot(forwardInput, rightInput);
+        if (mag > 1) { forwardInput /= mag; rightInput /= mag; }
+
+        const isMoving = mag > 0.08;
+        if (player.sprinting && isMoving && player.stamina > 0) {
+            player.stamina = Math.max(0, player.stamina - 24 * dt);
+            if (player.stamina === 0) {
+                player.sprinting = false;
+                btnSprint.classList.remove('ring-4', 'ring-amber-300');
+            }
+        } else {
+            const regenRate = player.thirst > 25 ? 18 : 9;
+            player.stamina = Math.min(100, player.stamina + regenRate * dt);
+        }
+
+        let moveSpeed = (player.sprinting && player.stamina > 0) ? 8.4 : 5.2;
+        if (player.ads) moveSpeed *= 0.65;
+
+        const sinY = Math.sin(player.yaw);
+        const cosY = Math.cos(player.yaw);
+        const moveDirX = (-sinY * forwardInput + cosY * rightInput) * moveSpeed;
+        const moveDirZ = (-cosY * forwardInput - sinY * rightInput) * moveSpeed;
+
+        // Gravidade, Pulo e Escadas Multi-Andares
+        const eyeHeight = 1.7;
+        const groundCheck = resolveWorldCollision(player.pos.x, player.pos.y - eyeHeight, player.pos.z, player.radius, player.height);
+
+        player.vel.y -= 20.0 * dt;
+        let nextY = player.pos.y + player.vel.y * dt;
+        const minEyeY = groundCheck.floorY + eyeHeight;
+
+        if (nextY <= minEyeY) {
+            nextY = minEyeY;
+            player.vel.y = 0;
+            player.onGround = true;
+        }
+
+        const nextX = player.pos.x + moveDirX * dt;
+        const colX = resolveWorldCollision(nextX, nextY - eyeHeight, player.pos.z, player.radius, player.height);
+        if (!colX.blocked) {
+            player.pos.x = nextX;
+            if (colX.floorY > nextY - eyeHeight) nextY = colX.floorY + eyeHeight;
+        }
+
+        const nextZ = player.pos.z + moveDirZ * dt;
+        const colZ = resolveWorldCollision(player.pos.x, nextY - eyeHeight, nextZ, player.radius, player.height);
+        if (!colZ.blocked) {
+            player.pos.z = nextZ;
+            if (colZ.floorY > nextY - eyeHeight) nextY = colZ.floorY + eyeHeight;
+        }
+
+        player.pos.y = nextY;
+
+        camera.position.copy(player.pos);
+        camera.rotation.y = player.yaw;
+        camera.rotation.x = player.pitch;
+
+        const targetFov = player.ads ? 48 : (player.sprinting && isMoving ? 78 : 72);
+        if (Math.abs(camera.fov - targetFov) > 0.1) {
+            camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 12);
+            camera.updateProjectionMatrix();
+        }
+
+        // Animação da Arma & ADS
+        if (isMoving && player.onGround) {
+            player.bobTimer += dt * (player.sprinting ? 14 : 9.5);
+        } else {
+            player.bobTimer += dt * 1.5;
+        }
+
+        player.recoilOffset = THREE.MathUtils.lerp(player.recoilOffset, 0, dt * 16);
+        player.boltOffset = THREE.MathUtils.lerp(player.boltOffset, 0, dt * 24);
+        if (boltMesh) boltMesh.position.z = -0.01 + player.boltOffset;
+
+        const bobScale = player.ads ? 0.25 : 1.0;
+        const bobX = Math.cos(player.bobTimer * 0.5) * (isMoving ? 0.016 : 0.003) * bobScale;
+        const bobY = Math.abs(Math.sin(player.bobTimer)) * (isMoving ? 0.018 : 0.003) * bobScale;
+
+        const targetWeaponX = player.ads ? 0.0 : 0.30;
+        const targetWeaponY = player.ads ? -0.124 : -0.26;
+        const targetWeaponZ = player.ads ? -0.34 : -0.48;
+
+        weaponPivot.position.x = THREE.MathUtils.lerp(weaponPivot.position.x, targetWeaponX + bobX, dt * 15);
+        weaponPivot.position.y = THREE.MathUtils.lerp(weaponPivot.position.y, targetWeaponY - bobY, dt * 15);
+        weaponPivot.position.z = THREE.MathUtils.lerp(weaponPivot.position.z, targetWeaponZ + player.recoilOffset, dt * 18);
+
+        document.getElementById('crosshair').style.opacity = player.ads ? '0.15' : '1';
+
+        const targetReloadRotX = player.reloading ? -0.65 : player.recoilOffset * 1.3;
+        const targetReloadRotZ = player.reloading ? 0.45 : (player.sprinting && isMoving && !player.ads ? 0.22 : 0);
+        weaponMeshGroup.rotation.x = THREE.MathUtils.lerp(weaponMeshGroup.rotation.x, targetReloadRotX, dt * 12);
+        weaponMeshGroup.rotation.z = THREE.MathUtils.lerp(weaponMeshGroup.rotation.z, targetReloadRotZ, dt * 12);
+    }
+
+    function updateZombies(dt) {
+        // Mantém população dinâmica de zumbis pela cidade (mais densa à noite)
+        const maxActiveZombies = timeSystem.isNight ? 24 : 16;
+        gameState.spawnTimer -= dt;
+        if (zombies.length < maxActiveZombies && gameState.spawnTimer <= 0) {
+            spawnCityZombie(true);
+            gameState.spawnTimer = timeSystem.isNight ? 2.2 : 3.8;
+        }
+
+        for (let i = zombies.length - 1; i >= 0; i--) {
+            const z = zombies[i];
+
+            if (z.dead) {
+                z.deathTimer += dt;
+                z.rig.root.rotation.x = Math.min(Math.PI / 2, z.deathTimer * 4.5);
+                if (z.deathTimer > 1.2) {
+                    scene.remove(z.rig.root);
+                    zombies.splice(i, 1);
+                }
+                continue;
+            }
+
+            if (z.hurtTimer > 0) {
+                z.hurtTimer -= dt;
+                z.rig.torso.material.emissive.setHex(0x991b1b);
+            } else {
+                z.rig.torso.material.emissive.setHex(0x000000);
+            }
+
+            const dx = player.pos.x - z.pos.x;
+            const dz = player.pos.z - z.pos.z;
+            const dist = Math.hypot(dx, dz);
+
+            // Despawna zumbis muito distantes para manter a ação perto de onde o jogador explora
+            if (dist > 115) {
+                scene.remove(z.rig.root);
+                zombies.splice(i, 1);
+                continue;
+            }
+
+            z.groanTimer -= dt;
+            if (z.groanTimer <= 0) {
+                if (dist < 24) sound.playZombieGroan();
+                z.groanTimer = 4 + Math.random() * 8;
+            }
+
+            // Alcance de detecção: maior à noite!
+            const aggroRange = timeSystem.isNight ? 38 : 24;
+            const currentSpeed = z.baseSpeed * (timeSystem.isNight ? 1.28 : 1.0);
+
+            let dirX = 0, dirZ = 0;
+            if (dist < aggroRange && dist > 0.01) {
+                dirX = dx / dist;
+                dirZ = dz / dist;
+            } else {
+                // Patrulha livre pela cidade
+                z.wanderTimer -= dt;
+                if (z.wanderTimer <= 0) {
+                    z.wanderAngle += (Math.random() - 0.5) * 2.5;
+                    z.wanderTimer = 2.5 + Math.random() * 4;
+                }
+                dirX = Math.cos(z.wanderAngle) * 0.45;
+                dirZ = Math.sin(z.wanderAngle) * 0.45;
+            }
+
+            if (Math.hypot(dirX, dirZ) > 0.01) {
+                z.rig.root.rotation.y = Math.atan2(dirX, dirZ);
+
+                let sepX = 0, sepZ = 0;
+                for (let j = 0; j < zombies.length; j++) {
+                    if (i === j || zombies[j].dead) continue;
+                    const ox = z.pos.x - zombies[j].pos.x;
+                    const oz = z.pos.z - zombies[j].pos.z;
+                    const od = Math.hypot(ox, oz);
+                    if (od > 0 && od < 0.95) {
+                        sepX += (ox / od) * 1.4;
+                        sepZ += (oz / od) * 1.4;
+                    }
+                }
+
+                if (dist > 1.25) {
+                    const vx = (dirX * currentSpeed + sepX) * dt;
+                    const vz = (dirZ * currentSpeed + sepZ) * dt;
+
+                    let moved = false;
+                    const colX = resolveWorldCollision(z.pos.x + vx, z.pos.y, z.pos.z, 0.35, 1.8);
+                    if (!colX.blocked) {
+                        z.pos.x += vx;
+                        z.pos.y = THREE.MathUtils.lerp(z.pos.y, colX.floorY, 0.35);
+                        moved = true;
+                    }
+                    const colZ = resolveWorldCollision(z.pos.x, z.pos.y, z.pos.z + vz, 0.35, 1.8);
+                    if (!colZ.blocked) {
+                        z.pos.z += vz;
+                        z.pos.y = THREE.MathUtils.lerp(z.pos.y, colZ.floorY, 0.35);
+                        moved = true;
+                    }
+                    if (!moved) {
+                        z.wanderAngle += 1.2;
+                        const sideX = -dirZ * currentSpeed * dt;
+                        const sideZ = dirX * currentSpeed * dt;
+                        const colSide = resolveWorldCollision(z.pos.x + sideX, z.pos.y, z.pos.z + sideZ, 0.35, 1.8);
+                        if (!colSide.blocked) {
+                            z.pos.x += sideX;
+                            z.pos.z += sideZ;
+                        }
+                    }
+                }
+            }
+
+            z.walkPhase += dt * currentSpeed * 3.0;
+            const swing = Math.sin(z.walkPhase) * 0.65;
+            z.rig.leftLegPivot.rotation.x = swing;
+            z.rig.rightLegPivot.rotation.x = -swing;
+            z.rig.leftArmPivot.rotation.x = Math.sin(z.walkPhase * 0.8) * 0.14;
+            z.rig.rightArmPivot.rotation.x = -Math.sin(z.walkPhase * 0.8) * 0.14;
+
+            if (z.attackCooldown > 0) z.attackCooldown -= dt;
+            if (dist <= 1.45 && Math.abs(z.pos.y - (player.pos.y - 1.7)) < 1.3 && z.attackCooldown <= 0) {
+                z.attackCooldown = 1.05;
+                z.rig.leftArmPivot.rotation.x = -0.5;
+                z.rig.rightArmPivot.rotation.x = -0.5;
+
+                if (player.invulnTimer <= 0) {
+                    player.hp = Math.max(0, player.hp - (timeSystem.isNight ? 18 : 14));
+                    player.invulnTimer = 0.55;
+                    sound.playPlayerHurt();
+                    flashScreen('damage-vignette');
+                    updateHUD();
+
+                    if (player.hp <= 0) {
+                        triggerGameOver('Você foi derrotado pelos zumbis durante a exploração!');
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    function updateLootAndParticles(dt) {
+        for (let i = worldLoot.length - 1; i >= 0; i--) {
+            const item = worldLoot[i];
+            item.phase += dt * 3;
+            item.mesh.rotation.y += dt * 2.2;
+            item.mesh.position.y = item.baseY + Math.sin(item.phase) * 0.08;
+
+            const distH = Math.hypot(item.mesh.position.x - player.pos.x, item.mesh.position.z - player.pos.z);
+            const distV = Math.abs(item.mesh.position.y - (player.pos.y - 1.0));
+
+            if (distH < 1.55 && distV < 1.6) {
+                if (item.type === 'food') {
+                    player.hunger = Math.min(100, player.hunger + 35);
+                    player.hp = Math.min(player.maxHp, player.hp + 10);
+                } else if (item.type === 'water') {
+                    player.thirst = Math.min(100, player.thirst + 40);
+                    player.stamina = Math.min(100, player.stamina + 30);
+                } else if (item.type === 'medkit') {
+                    player.hp = Math.min(player.maxHp, player.hp + 40);
+                } else if (item.type === 'ammo') {
+                    player.ammoReserve += 45;
+                } else if (item.type === 'scrap') {
+                    player.scrap += 2;
+                }
+
+                sound.playPickup();
+                flashScreen('pickup-vignette');
+                showBanner('SUPRIMENTO COLETADO', LootDefinitions[item.type].label);
+                scene.remove(item.mesh);
+                worldLoot.splice(i, 1);
+                updateHUD();
+            }
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.life -= dt;
+            p.vel.y -= 14 * dt;
+            p.mesh.position.addScaledVector(p.vel, dt);
+            if (p.life <= 0 || p.mesh.position.y < 0) {
+                scene.remove(p.mesh);
+                particles.splice(i, 1);
+            }
+        }
+
+        for (let i = shellCasings.length - 1; i >= 0; i--) {
+            const s = shellCasings[i];
+            s.life -= dt;
+            s.vel.y -= 12 * dt;
+            s.mesh.position.addScaledVector(s.vel, dt);
+            s.mesh.rotation.x += dt * 18;
+            s.mesh.rotation.z += dt * 14;
+            if (s.life <= 0) {
+                scene.remove(s.mesh);
+                shellCasings.splice(i, 1);
+            }
+        }
+
+        for (let i = tracers.length - 1; i >= 0; i--) {
+            const tr = tracers[i];
+            tr.life -= dt;
+            tr.mesh.material.opacity = Math.max(0, tr.life * 10);
+            if (tr.life <= 0) {
+                scene.remove(tr.mesh);
+                tracers.splice(i, 1);
+            }
+        }
+
+        clouds.forEach(c => {
+            c.position.x += dt * 1.1;
+            if (c.position.x > 145) c.position.x = -145;
+        });
+    }
+
+    function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        if (gameState.running && !gameState.gameOver) {
+            updateDayNightCycle(dt);
+            if (!gameState.modalOpen) {
+                updatePlayer(dt);
+                updateZombies(dt);
+                updateLootAndParticles(dt);
+            }
+            updateHUD();
+            drawMinimap();
+        } else {
+            // Câmera panorâmica no menu inicial
+            if (!gameState.gameOver) {
+                const t = now * 0.00018;
+                camera.position.set(Math.sin(t) * 38, 12.5, Math.cos(t) * 38);
+                camera.lookAt(0, 3.0, 0);
+                updateDayNightCycle(dt * 2.5);
+            }
+            clouds.forEach(c => {
+                c.position.x += dt * 1.1;
+                if (c.position.x > 145) c.position.x = -145;
+            });
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    window.onload = function () {
+        initMaterials();
+        createStars();
+        createClouds();
+        buildWorld();
+        buildFirstPersonWeapon();
+        updateDayNightCycle(0);
+        updateHUD();
+        animate(performance.now());
+    };
+    </script>
+</body>
+</html>

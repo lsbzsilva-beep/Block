@@ -1,0 +1,6 @@
+{
+  "name": "BlockCraft: Dead City 3D",
+  "description": "Jogo de sobrevivência pós-apocalíptico em mundo aberto 3D com ruínas cobertas por vegetação, iluminação dramática, hordas letais de zumbis e áudio ambiental imersivo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

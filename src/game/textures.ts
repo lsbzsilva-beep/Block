@@ -1,0 +1,1822 @@
+import * as THREE from 'three';
+
+function createRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clampByte(n: number): number {
+  return n < 0 ? 0 : n > 255 ? 255 : n | 0;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function rgbStr(r: number, g: number, b: number, a = 1): string {
+  return a >= 1
+    ? `rgb(${clampByte(r)},${clampByte(g)},${clampByte(b)})`
+    : `rgba(${clampByte(r)},${clampByte(g)},${clampByte(b)},${a.toFixed(2)})`;
+}
+
+function createVoxelTexture(
+  w: number,
+  h: number,
+  drawFn: (ctx: CanvasRenderingContext2D, width: number, height: number) => void,
+  options: {
+    repeatX?: number;
+    repeatY?: number;
+    maxAniso?: number;
+    isBump?: boolean;
+    smooth?: boolean;
+  } = {}
+): THREE.CanvasTexture {
+  const { repeatX = 1, repeatY = 1, maxAniso = 4, isBump = false, smooth = false } = options;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = smooth;
+  drawFn(ctx, w, h);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = isBump ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+  tex.magFilter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
+  tex.minFilter = smooth ? THREE.LinearMipmapLinearFilter : THREE.NearestMipmapLinearFilter;
+  tex.anisotropy = maxAniso;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  return tex;
+}
+
+function fillVoxelNoise(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  baseHex: string,
+  variance: number,
+  seed: number
+): void {
+  const rng = createRng(seed);
+  const [br, bg, bb] = hexToRgb(baseHex);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const d = (rng() - 0.5) * 2 * variance;
+      ctx.fillStyle = rgbStr(br + d, bg + d, bb + d);
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function fillHeightPixels(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  base: number,
+  variance: number,
+  seed: number
+): void {
+  const rng = createRng(seed);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = clampByte(base + (rng() - 0.5) * 2 * variance);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function noisePixel(ctx: CanvasRenderingContext2D, w: number, h: number, colors: string[], seed = 7): void {
+  const rng = createRng(seed);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      ctx.fillStyle = colors[Math.floor(rng() * colors.length)];
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+export interface MaterialBank {
+  grassGround: THREE.MeshStandardMaterial;
+  grassBlock: THREE.MeshStandardMaterial[];
+  dirt: THREE.MeshStandardMaterial;
+  stone: THREE.MeshStandardMaterial;
+  mossyStoneBrick: THREE.MeshStandardMaterial;
+  asphalt: THREE.MeshStandardMaterial;
+  roadStripe: THREE.MeshStandardMaterial;
+  crosswalk: THREE.MeshStandardMaterial;
+  sidewalk: THREE.MeshStandardMaterial;
+  curb: THREE.MeshStandardMaterial;
+  tileFloor: THREE.MeshStandardMaterial;
+  parquetFloor: THREE.MeshStandardMaterial;
+  kitchenTile: THREE.MeshStandardMaterial;
+  brick: THREE.MeshStandardMaterial;
+  darkBrick: THREE.MeshStandardMaterial;
+  terracottaBrick: THREE.MeshStandardMaterial;
+  stuccoBeige: THREE.MeshStandardMaterial;
+  stuccoSage: THREE.MeshStandardMaterial;
+  stuccoBlue: THREE.MeshStandardMaterial;
+  officePanel: THREE.MeshStandardMaterial;
+  awningRed: THREE.MeshStandardMaterial;
+  wood: THREE.MeshStandardMaterial;
+  darkWood: THREE.MeshStandardMaterial;
+  boardedWood: THREE.MeshStandardMaterial;
+  whiteConcrete: THREE.MeshStandardMaterial;
+  beigeConcrete: THREE.MeshStandardMaterial;
+  grimeConcrete: THREE.MeshStandardMaterial;
+  blueWall: THREE.MeshStandardMaterial;
+  barrierStripe: THREE.MeshStandardMaterial;
+  cobble: THREE.MeshStandardMaterial;
+  roof: THREE.MeshStandardMaterial;
+  slateRoof: THREE.MeshStandardMaterial;
+  window: THREE.MeshStandardMaterial;
+  brokenWindow: THREE.MeshStandardMaterial;
+  modernGlass: THREE.MeshStandardMaterial;
+  groceryShelf: THREE.MeshStandardMaterial;
+  log: THREE.MeshStandardMaterial;
+  leaves: THREE.MeshStandardMaterial;
+  pineLeaves: THREE.MeshStandardMaterial;
+  flowerGrass: THREE.MeshStandardMaterial;
+  moss: THREE.MeshStandardMaterial;
+  vine: THREE.MeshStandardMaterial;
+  weedTuft: THREE.MeshStandardMaterial;
+  chainFence: THREE.MeshStandardMaterial;
+  biohazardBanner: THREE.MeshStandardMaterial;
+  highwaySign: THREE.MeshStandardMaterial;
+  stopSign: THREE.MeshStandardMaterial;
+  warningSign: THREE.MeshStandardMaterial;
+  policeSign: THREE.MeshStandardMaterial;
+  marketSign: THREE.MeshStandardMaterial;
+  trafficLight: THREE.MeshStandardMaterial;
+  manhole: THREE.MeshStandardMaterial;
+  trashBin: THREE.MeshStandardMaterial;
+  dumpsterGreen: THREE.MeshStandardMaterial;
+  rust: THREE.MeshStandardMaterial;
+  schoolBusRust: THREE.MeshStandardMaterial;
+  rustedRedCar: THREE.MeshStandardMaterial;
+  policeCar: THREE.MeshStandardMaterial;
+  silverCar: THREE.MeshStandardMaterial;
+  whiteVan: THREE.MeshStandardMaterial;
+  corrugatedMetal: THREE.MeshStandardMaterial;
+  ruin: THREE.MeshStandardMaterial;
+  crate: THREE.MeshStandardMaterial;
+  bookshelf: THREE.MeshStandardMaterial;
+  metal: THREE.MeshStandardMaterial;
+  redMetal: THREE.MeshStandardMaterial;
+  blueMetal: THREE.MeshStandardMaterial;
+  yellowMetal: THREE.MeshStandardMaterial;
+  militaryGreen: THREE.MeshStandardMaterial;
+  water: THREE.MeshStandardMaterial;
+  bedRed: THREE.MeshStandardMaterial;
+  sofaBlue: THREE.MeshStandardMaterial;
+  pillowWhite: THREE.MeshStandardMaterial;
+  lampGlow: THREE.MeshStandardMaterial;
+  neonSignGlow: THREE.MeshStandardMaterial;
+  redNeonGlow: THREE.MeshStandardMaterial;
+  headlightGlow: THREE.MeshStandardMaterial;
+  emberGlow: THREE.MeshStandardMaterial;
+  toxicGlow: THREE.MeshStandardMaterial;
+  sandbag: THREE.MeshStandardMaterial;
+  gasSign: THREE.MeshStandardMaterial;
+  metroSign: THREE.MeshStandardMaterial;
+  busSign: THREE.MeshStandardMaterial;
+  newsstandSign: THREE.MeshStandardMaterial;
+  oliveCanvas: THREE.MeshStandardMaterial;
+  trafficCone: THREE.MeshStandardMaterial;
+}
+
+export interface ZombieAppearance {
+  headMats: THREE.MeshStandardMaterial[];
+  skinMat: THREE.MeshStandardMaterial;
+  shirtMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
+  eyeColor: number;
+  hatType: 'none' | 'riot_helmet' | 'toxic_cysts';
+}
+
+export function createMaterialBank(renderer: THREE.WebGLRenderer): {
+  materials: MaterialBank;
+  zombieAppearances: Record<string, ZombieAppearance>;
+} {
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+
+  // Crisp 32x32 voxel masonry with chiseled pixel bevels, deep mortar & optional moss overgrowth
+  function makeVoxelMasonry(
+    size: number,
+    rows: number,
+    cols: number,
+    mortarHex: string,
+    palette: string[],
+    seed: number,
+    mossClusters = 0
+  ): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+    const map = createVoxelTexture(
+      size,
+      size,
+      (ctx) => {
+        const rng = createRng(seed);
+        fillVoxelNoise(ctx, size, size, mortarHex, 10, seed + 1);
+        const rowH = Math.floor(size / rows);
+        const colW = Math.floor(size / cols);
+        for (let r = 0; r < rows; r++) {
+          const y = r * rowH;
+          const shift = (r % 2) * Math.floor(colW * 0.5);
+          for (let c = -1; c <= cols; c++) {
+            const x = c * colW + shift;
+            const [br, bg, bb] = hexToRgb(palette[(r * 3 + c + 12) % palette.length]);
+            const v = (rng() - 0.5) * 26;
+            for (let py = 1; py < rowH; py++) {
+              for (let px = 1; px < colW; px++) {
+                const micro = (rng() - 0.5) * 22;
+                const bevel = py === 1 ? 18 : py === rowH - 1 ? -22 : px === 1 ? 10 : 0;
+                ctx.fillStyle = rgbStr(br + v + micro + bevel, bg + v + micro + bevel, bb + v + micro + bevel);
+                ctx.fillRect(x + px, y + py, 1, 1);
+              }
+            }
+          }
+        }
+        // Pixel weathering cracks & dark soot pits
+        for (let i = 0; i < 14; i++) {
+          ctx.fillStyle = 'rgba(20,22,26,0.45)';
+          ctx.fillRect(Math.floor(rng() * size), Math.floor(rng() * size), 1 + Math.floor(rng() * 3), 1);
+        }
+        if (mossClusters > 0) {
+          for (let m = 0; m < mossClusters; m++) {
+            const mx = Math.floor(rng() * size);
+            const my = Math.floor(rng() * size);
+            for (let dy = -1; dy <= 2; dy++) {
+              for (let dx = -1; dx <= 2; dx++) {
+                if (rng() > 0.35) {
+                  ctx.fillStyle = rng() > 0.48 ? '#4c7329' : '#37541c';
+                  ctx.fillRect((mx + dx + size) % size, (my + dy + size) % size, 1, 1);
+                }
+              }
+            }
+          }
+        }
+      },
+      { maxAniso }
+    );
+
+    const bump = createVoxelTexture(
+      size,
+      size,
+      (ctx) => {
+        const rng = createRng(seed + 55);
+        fillHeightPixels(ctx, size, size, 42, 12, seed + 56);
+        const rowH = Math.floor(size / rows);
+        const colW = Math.floor(size / cols);
+        for (let r = 0; r < rows; r++) {
+          const y = r * rowH;
+          const shift = (r % 2) * Math.floor(colW * 0.5);
+          for (let c = -1; c <= cols; c++) {
+            const x = c * colW + shift;
+            const hVal = 185 + rng() * 50;
+            for (let py = 1; py < rowH; py++) {
+              for (let px = 1; px < colW; px++) {
+                const pv = clampByte(hVal + (rng() - 0.5) * 35);
+                ctx.fillStyle = `rgb(${pv},${pv},${pv})`;
+                ctx.fillRect(x + px, y + py, 1, 1);
+              }
+            }
+          }
+        }
+      },
+      { maxAniso, isBump: true }
+    );
+
+    return { map, bump };
+  }
+
+  function makeVoxelStucco(
+    baseHex: string,
+    seed: number,
+    panelGrid = false,
+    grime = false
+  ): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+    const map = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        const rng = createRng(seed);
+        fillVoxelNoise(ctx, 32, 32, baseHex, 15, seed + 1);
+        if (grime) {
+          for (let x = 0; x < 32; x++) {
+            const streak = Math.floor(rng() * 8);
+            for (let y = 0; y < streak; y++) {
+              ctx.fillStyle = 'rgba(28,32,30,0.22)';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+        if (panelGrid) {
+          ctx.fillStyle = 'rgba(24,28,34,0.45)';
+          ctx.fillRect(0, 0, 32, 1);
+          ctx.fillRect(0, 16, 32, 1);
+          ctx.fillRect(0, 0, 1, 32);
+          ctx.fillRect(16, 0, 1, 32);
+          ctx.fillStyle = 'rgba(255,255,255,0.14)';
+          ctx.fillRect(1, 1, 31, 1);
+          ctx.fillRect(1, 17, 31, 1);
+        }
+      },
+      { maxAniso }
+    );
+    const bump = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 160, 26, seed + 19);
+        if (panelGrid) {
+          ctx.fillStyle = 'rgb(55,55,55)';
+          ctx.fillRect(0, 0, 32, 1);
+          ctx.fillRect(0, 16, 32, 1);
+          ctx.fillRect(0, 0, 1, 32);
+          ctx.fillRect(16, 0, 1, 32);
+        }
+      },
+      { maxAniso, isBump: true }
+    );
+    return { map, bump };
+  }
+
+  function makeVoxelWood(baseHex: string, darkHex: string, planks: number, seed: number) {
+    const map = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        const rng = createRng(seed);
+        fillVoxelNoise(ctx, 32, 32, baseHex, 14, seed + 1);
+        const rowH = Math.floor(32 / planks);
+        for (let r = 0; r < planks; r++) {
+          const y = r * rowH;
+          for (let g = 0; g < 6; g++) {
+            const gy = y + 1 + Math.floor(rng() * (rowH - 1));
+            ctx.fillStyle = 'rgba(40,24,10,0.28)';
+            ctx.fillRect(Math.floor(rng() * 12), gy, 8 + Math.floor(rng() * 18), 1);
+          }
+          ctx.fillStyle = darkHex;
+          ctx.fillRect(0, y, 32, 1);
+          ctx.fillRect(((r * 13 + 7) % 24) + 4, y, 1, rowH);
+        }
+      },
+      { maxAniso }
+    );
+    const bump = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 175, 22, seed + 44);
+        const rowH = Math.floor(32 / planks);
+        ctx.fillStyle = 'rgb(45,45,45)';
+        for (let r = 0; r < planks; r++) {
+          ctx.fillRect(0, r * rowH, 32, 1);
+        }
+      },
+      { maxAniso, isBump: true }
+    );
+    return { map, bump };
+  }
+
+  function makeVoxelVehicle(
+    baseHex: string,
+    rustAmt: number,
+    seed: number,
+    stripeHex?: string
+  ): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+    const map = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        const rng = createRng(seed);
+        fillVoxelNoise(ctx, 32, 32, baseHex, 14, seed + 1);
+        if (stripeHex) {
+          ctx.fillStyle = stripeHex;
+          ctx.fillRect(0, 12, 32, 8);
+        }
+        // Panel seam lines
+        ctx.fillStyle = 'rgba(0,0,0,0.38)';
+        ctx.fillRect(0, 15, 32, 1);
+        ctx.fillRect(15, 0, 1, 32);
+        // Heavy pixel rust & chipped paint spots like reference bus & red car
+        for (let r = 0; r < Math.round(38 * rustAmt); r++) {
+          const rx = Math.floor(rng() * 32);
+          const ry = Math.floor(rng() * 32);
+          const rw = 1 + Math.floor(rng() * 3);
+          const rh = 1 + Math.floor(rng() * 3);
+          ctx.fillStyle = rng() > 0.45 ? '#6e381c' : rng() > 0.5 ? '#8c4820' : '#4a2614';
+          ctx.fillRect(rx, ry, rw, rh);
+        }
+        // Scratches
+        for (let s = 0; s < 8; s++) {
+          ctx.fillStyle = 'rgba(225,230,235,0.28)';
+          ctx.fillRect(Math.floor(rng() * 24), Math.floor(rng() * 32), 2 + Math.floor(rng() * 5), 1);
+        }
+      },
+      { maxAniso }
+    );
+    const bump = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 185, 18, seed + 17);
+        ctx.fillStyle = 'rgb(70,70,70)';
+        ctx.fillRect(0, 15, 32, 1);
+        ctx.fillRect(15, 0, 1, 32);
+      },
+      { maxAniso, isBump: true }
+    );
+    return { map, bump };
+  }
+
+  // ==================== CRISP 32x32 VOXEL TERRAIN & STREETS ====================
+  const grassTopTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(101);
+      noisePixel(ctx, 32, 32, ['#5b8c36', '#679c40', '#4f7a2d', '#73a649', '#618839'], 102);
+      for (let i = 0; i < 24; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#786646' : '#7f8a6e';
+        ctx.fillRect(Math.floor(rng() * 32), Math.floor(rng() * 32), 1, 1);
+      }
+      for (let i = 0; i < 36; i++) {
+        ctx.fillStyle = i % 4 === 0 ? '#97bd62' : '#82b553';
+        ctx.fillRect(Math.floor(rng() * 32), Math.floor(rng() * 32), 1, 2);
+      }
+    },
+    { repeatX: 110, repeatY: 110, maxAniso }
+  );
+
+  const grassBumpTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => fillHeightPixels(ctx, 32, 32, 145, 50, 103),
+    { repeatX: 110, repeatY: 110, maxAniso, isBump: true }
+  );
+
+  const grassSideTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(106);
+      fillVoxelNoise(ctx, 32, 32, '#78583c', 16, 107);
+      for (let x = 0; x < 32; x++) {
+        const gh = 6 + Math.floor(rng() * 6);
+        for (let y = 0; y < gh; y++) {
+          ctx.fillStyle = rng() > 0.4 ? '#63943c' : '#527d31';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+    },
+    { maxAniso }
+  );
+
+  const dirtTex = createVoxelTexture(32, 32, (ctx) => fillVoxelNoise(ctx, 32, 32, '#7a5a3c', 18, 111), { maxAniso });
+  const dirtBumpTex = createVoxelTexture(32, 32, (ctx) => fillHeightPixels(ctx, 32, 32, 135, 50, 112), {
+    maxAniso,
+    isBump: true,
+  });
+
+  // Deep cracked voxel asphalt with stone paver patches & olive moss seams
+  const asphaltTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(201);
+      noisePixel(ctx, 32, 32, ['#353942', '#2d3139', '#3e434d', '#262930'], 202);
+      // Cracked stone paver patches mixed into worn asphalt
+      for (let i = 0; i < 7; i++) {
+        const px = Math.floor(rng() * 26);
+        const py = Math.floor(rng() * 26);
+        ctx.fillStyle = rng() > 0.5 ? '#4c525c' : '#424752';
+        ctx.fillRect(px, py, 3, 2);
+      }
+      // Sharp jagged asphalt fractures
+      ctx.fillStyle = '#181a20';
+      ctx.fillRect(2, 6, 11, 1);
+      ctx.fillRect(12, 7, 6, 1);
+      ctx.fillRect(17, 21, 12, 1);
+      ctx.fillRect(9, 14, 1, 9);
+      ctx.fillRect(23, 4, 1, 8);
+      // Subtle aggregate grit
+      for (let i = 0; i < 20; i++) {
+        ctx.fillStyle = '#535966';
+        ctx.fillRect(Math.floor(rng() * 32), Math.floor(rng() * 32), 1, 1);
+      }
+      // Earthy moss sprouting directly from asphalt cracks
+      ctx.fillStyle = '#476926';
+      ctx.fillRect(4, 7, 4, 1);
+      ctx.fillRect(19, 22, 4, 1);
+      ctx.fillRect(10, 18, 1, 3);
+      ctx.fillRect(24, 9, 2, 1);
+    },
+    { maxAniso }
+  );
+
+  const asphaltBumpTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      fillHeightPixels(ctx, 32, 32, 175, 36, 203);
+      ctx.fillStyle = 'rgb(30,30,30)';
+      ctx.fillRect(2, 6, 11, 1);
+      ctx.fillRect(12, 7, 6, 1);
+      ctx.fillRect(17, 21, 12, 1);
+      ctx.fillRect(9, 14, 1, 9);
+      ctx.fillRect(23, 4, 1, 8);
+    },
+    { maxAniso, isBump: true }
+  );
+
+  const roadStripeTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#484d57', '#3f444d', '#535964'], 204);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(10, 2, 12, 28);
+      ctx.fillStyle = '#484d57';
+      ctx.fillRect(13, 10, 4, 5);
+      ctx.fillRect(16, 21, 3, 4);
+    },
+    { maxAniso }
+  );
+
+  const crosswalkTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#484d57', '#3f444d', '#535964'], 205);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(3, 2, 26, 10);
+      ctx.fillRect(3, 20, 26, 10);
+      ctx.fillStyle = '#484d57';
+      ctx.fillRect(9, 5, 4, 3);
+      ctx.fillRect(20, 23, 4, 3);
+    },
+    { maxAniso }
+  );
+
+  const sidewalkTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#535963', '#494e57', '#5d636e', '#3e434c'], 210);
+      ctx.fillStyle = '#242830';
+      ctx.fillRect(0, 0, 32, 1);
+      ctx.fillRect(0, 16, 32, 1);
+      ctx.fillRect(0, 0, 1, 32);
+      ctx.fillRect(16, 0, 1, 32);
+      ctx.fillStyle = '#6c727d';
+      ctx.fillRect(1, 1, 31, 1);
+      ctx.fillRect(1, 17, 31, 1);
+      ctx.fillStyle = '#486927';
+      ctx.fillRect(0, 15, 3, 2);
+      ctx.fillRect(15, 30, 3, 2);
+    },
+    { maxAniso }
+  );
+
+  const sidewalkBumpTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      fillHeightPixels(ctx, 32, 32, 185, 22, 211);
+      ctx.fillStyle = 'rgb(38,38,38)';
+      ctx.fillRect(0, 0, 32, 1);
+      ctx.fillRect(0, 16, 32, 1);
+      ctx.fillRect(0, 0, 1, 32);
+      ctx.fillRect(16, 0, 1, 32);
+    },
+    { maxAniso, isBump: true }
+  );
+
+  const curbTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#626873', '#565c66', '#6e7480'], 214);
+      ctx.fillStyle = '#2d3138';
+      ctx.fillRect(0, 0, 1, 32);
+      ctx.fillRect(16, 0, 1, 32);
+      ctx.fillStyle = '#b58a24';
+      ctx.fillRect(0, 1, 32, 4);
+    },
+    { maxAniso }
+  );
+
+  // ==================== VOXEL MASONRY, STUCCO & WOOD ====================
+  const brickPair = makeVoxelMasonry(32, 4, 2, '#4d4842', ['#7d3a2d', '#6b3125', '#8c4234', '#5c281e'], 301, 4);
+  const darkBrickPair = makeVoxelMasonry(32, 4, 2, '#3b3732', ['#612e25', '#52251d', '#6e362b'], 302, 5);
+  const terracottaPair = makeVoxelMasonry(32, 4, 2, '#6e6356', ['#a35938', '#914c2e', '#b06340', '#804126'], 303, 3);
+  const mossyStonePair = makeVoxelMasonry(32, 4, 2, '#22252b', ['#5c616b', '#4d525c', '#686e78', '#434750'], 304, 15);
+  const cobblePair = makeVoxelMasonry(32, 4, 4, '#202329', ['#555a63', '#484d55', '#616770', '#3d414a'], 305, 10);
+
+  const stoneTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#5b6069', '#4f545c', '#666b75', '#42464d'], 306);
+      ctx.fillStyle = '#446326';
+      ctx.fillRect(2, 26, 7, 4);
+      ctx.fillRect(20, 24, 8, 5);
+    },
+    { maxAniso }
+  );
+  const stoneBump = createVoxelTexture(32, 32, (ctx) => fillHeightPixels(ctx, 32, 32, 145, 55, 307), {
+    maxAniso,
+    isBump: true,
+  });
+
+  const stuccoBeigePair = makeVoxelStucco('#b5a384', 320, false, true);
+  const stuccoSagePair = makeVoxelStucco('#6f8a6d', 321, false, true);
+  const stuccoBluePair = makeVoxelStucco('#5b738c', 322, false, true);
+  const whiteConcretePair = makeVoxelStucco('#8c9199', 323, true, true);
+  const beigeConcretePair = makeVoxelStucco('#998e7a', 324, true, true);
+  const grimeConcretePair = makeVoxelStucco('#585e66', 325, true, true);
+  const officePanelPair = makeVoxelStucco('#636e7d', 326, true, false);
+  const blueWallPair = makeVoxelStucco('#1e3866', 327, false, true);
+
+  const woodPair = makeVoxelWood('#9a7547', '#593f21', 4, 340);
+  const darkWoodPair = makeVoxelWood('#63462a', '#362312', 4, 341);
+  const parquetPair = makeVoxelWood('#b38856', '#6e4c29', 8, 342);
+
+  const tileFloorTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let y = 0; y < 32; y += 8) {
+        for (let x = 0; x < 32; x += 8) {
+          ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#b8bec7' : '#858c96';
+          ctx.fillRect(x, y, 8, 8);
+        }
+      }
+      ctx.fillStyle = '#5a6069';
+      for (let p = 0; p < 32; p += 8) {
+        ctx.fillRect(0, p, 32, 1);
+        ctx.fillRect(p, 0, 1, 32);
+      }
+    },
+    { repeatX: 4, repeatY: 4, maxAniso }
+  );
+
+  const tileFloorBump = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      fillHeightPixels(ctx, 32, 32, 200, 10, 345);
+      ctx.fillStyle = 'rgb(60,60,60)';
+      for (let p = 0; p < 32; p += 8) {
+        ctx.fillRect(0, p, 32, 1);
+        ctx.fillRect(p, 0, 1, 32);
+      }
+    },
+    { repeatX: 4, repeatY: 4, maxAniso, isBump: true }
+  );
+
+  const kitchenTileTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let y = 0; y < 32; y += 8) {
+        for (let x = 0; x < 32; x += 8) {
+          ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#e2e8f0' : '#4d8a8a';
+          ctx.fillRect(x, y, 8, 8);
+        }
+      }
+    },
+    { maxAniso }
+  );
+
+  const boardedWoodTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#181b21';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#876338';
+      ctx.fillRect(0, 4, 32, 9);
+      ctx.fillRect(0, 18, 32, 9);
+      ctx.fillStyle = '#5e4323';
+      ctx.fillRect(0, 11, 32, 2);
+      ctx.fillRect(0, 25, 32, 2);
+    },
+    { maxAniso }
+  );
+
+  // ==================== ROOFS & WINDOWS ====================
+  function makeVoxelRoof(palette: string[], lineHex: string, seed: number) {
+    const map = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        noisePixel(ctx, 32, 32, palette, seed);
+        ctx.fillStyle = lineHex;
+        for (let y = 0; y < 32; y += 4) ctx.fillRect(0, y, 32, 1);
+      },
+      { maxAniso }
+    );
+    const bump = createVoxelTexture(
+      32,
+      32,
+      (ctx) => {
+        fillHeightPixels(ctx, 32, 32, 180, 20, seed + 12);
+        ctx.fillStyle = 'rgb(55,55,55)';
+        for (let y = 0; y < 32; y += 4) ctx.fillRect(0, y, 32, 1);
+      },
+      { maxAniso, isBump: true }
+    );
+    return { map, bump };
+  }
+
+  const roofPair = makeVoxelRoof(['#7d392a', '#692f22', '#8f4332'], '#4a1e14', 401);
+  const slateRoofPair = makeVoxelRoof(['#3c4859', '#2e3847', '#4a586b'], '#1b222b', 402);
+
+  const windowTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#4d3623';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#4e7387';
+      ctx.fillRect(3, 3, 26, 26);
+      ctx.fillStyle = '#253945';
+      ctx.fillRect(6, 6, 20, 20);
+      ctx.fillStyle = '#89bdd6';
+      ctx.fillRect(6, 6, 7, 4);
+      ctx.fillStyle = '#4d3623';
+      ctx.fillRect(15, 3, 2, 26);
+      ctx.fillRect(3, 15, 26, 2);
+    },
+    { maxAniso }
+  );
+
+  const windowBump = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = 'rgb(225,225,225)';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = 'rgb(80,80,80)';
+      ctx.fillRect(3, 3, 26, 26);
+      ctx.fillStyle = 'rgb(200,200,200)';
+      ctx.fillRect(15, 3, 2, 26);
+      ctx.fillRect(3, 15, 26, 2);
+    },
+    { maxAniso, isBump: true }
+  );
+
+  const brokenWindowTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#3d3735';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#141920';
+      ctx.fillRect(3, 3, 26, 26);
+      ctx.fillStyle = '#6c8d9e';
+      ctx.fillRect(3, 3, 8, 6);
+      ctx.fillRect(21, 21, 8, 8);
+      ctx.fillStyle = '#855f35';
+      ctx.fillRect(3, 13, 26, 6);
+    },
+    { maxAniso }
+  );
+
+  const modernGlassTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#243040';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#3d617a';
+      ctx.fillRect(2, 2, 28, 28);
+      ctx.fillStyle = '#88b9d6';
+      ctx.fillRect(4, 4, 8, 4);
+    },
+    { maxAniso }
+  );
+
+  // ==================== NATURE, CROSSED GRASS TUFTS & VINES ====================
+  const logPair = makeVoxelWood('#61482c', '#382716', 6, 450);
+
+  const leavesTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => noisePixel(ctx, 32, 32, ['#4c8a2f', '#3d7324', '#5ca13a', '#6b8733', '#35661f'], 451),
+    { maxAniso }
+  );
+  const leavesBump = createVoxelTexture(32, 32, (ctx) => fillHeightPixels(ctx, 32, 32, 145, 65, 452), {
+    maxAniso,
+    isBump: true,
+  });
+
+  const pineLeavesTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => noisePixel(ctx, 32, 32, ['#2d633a', '#234f2d', '#387848', '#1e4226'], 453),
+    { maxAniso }
+  );
+
+  const flowerGrassTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#4d8c30', '#3f7526', '#5ea33b'], 454);
+      const flowers = ['#facc15', '#f87171', '#f472b6', '#fef08a'];
+      for (let i = 0; i < 18; i++) {
+        ctx.fillStyle = flowers[i % flowers.length];
+        ctx.fillRect((i * 7 + 3) % 29, (i * 11 + 2) % 29, 2, 2);
+      }
+    },
+    { maxAniso }
+  );
+
+  const mossTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => noisePixel(ctx, 32, 32, ['#5b8738', '#4d752e', '#6c9943', '#7d9445'], 455),
+    { maxAniso }
+  );
+
+  const vineTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(456);
+      ctx.clearRect(0, 0, 32, 32);
+      for (let x = 2; x < 32; x += 5) {
+        let vx = x;
+        const len = 18 + Math.floor(rng() * 14);
+        for (let y = 0; y < len; y++) {
+          ctx.fillStyle = y % 2 === 0 ? '#45732a' : '#5a9438';
+          ctx.fillRect(vx, y, 2, 1);
+          if (rng() > 0.42) {
+            ctx.fillStyle = '#6da845';
+            ctx.fillRect(vx + (rng() > 0.5 ? 2 : -2), y, 2, 2);
+          }
+          if (rng() > 0.72) vx += rng() > 0.5 ? 1 : -1;
+        }
+      }
+    },
+    { maxAniso }
+  );
+
+  // Dense alpha-tested crossed tall grass blades matching the reference screenshot
+  const weedTuftTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      const rng = createRng(459);
+      ctx.clearRect(0, 0, 32, 32);
+      const blades = [2, 4, 7, 10, 13, 15, 18, 21, 24, 27, 29];
+      blades.forEach((bx, i) => {
+        const h = 16 + Math.floor(rng() * 14);
+        let x = bx;
+        for (let y = 31; y >= 32 - h; y--) {
+          const isTip = y <= 35 - h;
+          ctx.fillStyle = isTip ? '#8eb848' : i % 2 === 0 ? '#5b8730' : '#436922';
+          ctx.fillRect(x, y, y > 22 ? 2 : 1, 1);
+          if (rng() > 0.72) x += i % 2 === 0 ? 1 : -1;
+        }
+      });
+    },
+    { maxAniso }
+  );
+
+  const chainFenceTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.clearRect(0, 0, 32, 32);
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(0, 0, 32, 2);
+      for (let y = 2; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          if ((x + y) % 6 === 0 || (x - y + 32) % 6 === 0) {
+            ctx.fillStyle = (x + y) % 12 === 0 ? '#c4cbd4' : '#858d99';
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+    },
+    { repeatX: 2, repeatY: 1, maxAniso }
+  );
+
+  const biohazardBannerTex = createVoxelTexture(
+    32,
+    48,
+    (ctx, w, h) => {
+      noisePixel(ctx, w, h, ['#991b1b', '#7f1d1d', '#b91c1c', '#691414'], 460);
+      ctx.clearRect(0, h - 4, 4, 4);
+      ctx.clearRect(10, h - 3, 5, 3);
+      ctx.clearRect(22, h - 5, 4, 5);
+      ctx.strokeStyle = '#e7e5e4';
+      ctx.lineWidth = 2;
+      const cx = w / 2;
+      const cy = h * 0.44;
+      ctx.beginPath();
+      ctx.arc(cx, cy - 5, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx - 4.5, cy + 3, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 4.5, cy + 3, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#991b1b';
+      ctx.fillRect(cx - 2, cy - 2, 4, 4);
+      ctx.strokeStyle = '#e7e5e4';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.stroke();
+    },
+    { maxAniso }
+  );
+
+  // ==================== RUSTED VEHICLES & METAL ====================
+  const rustPair = makeVoxelVehicle('#663b29', 1.4, 501);
+  const schoolBusPair = makeVoxelVehicle('#c2841d', 1.35, 502);
+  const redCarPair = makeVoxelVehicle('#992d26', 1.15, 503);
+  const policeCarPair = makeVoxelVehicle('#1a2029', 0.5, 504, '#b8c2cc');
+  const silverCarPair = makeVoxelVehicle('#7d848f', 0.65, 505);
+  const whiteVanPair = makeVoxelVehicle('#aeb4bd', 0.65, 506, '#871818');
+
+  const corrugatedTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let x = 0; x < 32; x += 2) {
+        ctx.fillStyle = x % 4 === 0 ? '#626870' : '#43484f';
+        ctx.fillRect(x, 0, 2, 32);
+      }
+    },
+    { maxAniso }
+  );
+  const corrugatedBump = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let x = 0; x < 32; x += 2) {
+        ctx.fillStyle = x % 4 === 0 ? 'rgb(220,220,220)' : 'rgb(65,65,65)';
+        ctx.fillRect(x, 0, 2, 32);
+      }
+    },
+    { maxAniso, isBump: true }
+  );
+
+  // ==================== SIGNS & STREET PROPS ====================
+  const awningRedTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let x = 0; x < 32; x += 8) {
+        ctx.fillStyle = x % 16 === 0 ? '#b91c1c' : '#e7e5e4';
+        ctx.fillRect(x, 0, 8, 32);
+      }
+      ctx.fillStyle = '#7f1d1d';
+      ctx.fillRect(0, 28, 32, 4);
+    },
+    { maxAniso }
+  );
+
+  const barrierStripeTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          const s = ((x + y) >> 3) % 2 === 0;
+          ctx.fillStyle = s ? '#df5d28' : '#d1d5db';
+          ctx.fillRect(x, y, 1, 1);
+        }
+      }
+      ctx.fillStyle = '#5b6068';
+      ctx.fillRect(0, 26, 32, 6);
+    },
+    { maxAniso }
+  );
+
+  const groceryShelfTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#323e4f';
+      ctx.fillRect(0, 0, 32, 32);
+      const colors = ['#b91c1c', '#ca8a04', '#15803d', '#2563eb'];
+      [2, 12, 22].forEach((rowY) => {
+        ctx.fillStyle = '#7b899c';
+        ctx.fillRect(0, rowY + 6, 32, 2);
+        for (let x = 2; x < 30; x += 5) {
+          if ((x + rowY) % 3 !== 0) {
+            ctx.fillStyle = colors[(x + rowY) % colors.length];
+            ctx.fillRect(x, rowY, 4, 6);
+          }
+        }
+      });
+    },
+    { maxAniso }
+  );
+
+  const crateTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#9e7745', '#876438'], 530);
+      ctx.fillStyle = '#5c4223';
+      ctx.fillRect(0, 0, 32, 4);
+      ctx.fillRect(0, 28, 32, 4);
+      ctx.fillRect(0, 0, 4, 32);
+      ctx.fillRect(28, 0, 4, 32);
+      for (let i = 4; i < 28; i++) ctx.fillRect(i, i, 3, 2);
+    },
+    { maxAniso }
+  );
+
+  const bookshelfTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#87643b', '#735430'], 531);
+      ctx.fillStyle = '#291e14';
+      ctx.fillRect(2, 4, 28, 10);
+      ctx.fillRect(2, 18, 28, 10);
+      const bc = ['#991b1b', '#1d4ed8', '#15803d', '#92400e'];
+      for (let x = 4; x < 28; x += 3) {
+        ctx.fillStyle = bc[(x * 3) % bc.length];
+        ctx.fillRect(x, 6, 2, 8);
+        ctx.fillStyle = bc[(x * 5 + 1) % bc.length];
+        ctx.fillRect(x, 20, 2, 8);
+      }
+    },
+    { maxAniso }
+  );
+
+  const highwaySignTex = createVoxelTexture(
+    128,
+    64,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#1f5935';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 14px sans-serif';
+      ctx.fillText('Centro', 14, 22);
+      ctx.fillText('Hospital', 14, 39);
+      ctx.fillText('Abrigo', 14, 55);
+      ctx.fillText('→', 100, 22);
+      ctx.fillText('→', 100, 39);
+      ctx.fillText('→', 100, 55);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const stopSignTex = createVoxelTexture(
+    64,
+    64,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#454c57';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#b91c1c';
+      ctx.fillRect(7, 7, w - 14, h - 14);
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(9, 9, w - 18, h - 18);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 16px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PARE', w / 2, 38);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const warningSignTex = createVoxelTexture(
+    32,
+    32,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#18181b';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(14, 6, 4, 12);
+      ctx.fillRect(14, 21, 4, 4);
+    },
+    { maxAniso }
+  );
+
+  const policeSignTex = createVoxelTexture(
+    128,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#172554';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('POLÍCIA', w / 2, 27);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const marketSignTex = createVoxelTexture(
+    128,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#064e3b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 19px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('MERCADO', w / 2, 27);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const trafficLightTex = createVoxelTexture(
+    16,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(0, 0, 16, 32);
+      ctx.strokeStyle = '#334155';
+      ctx.strokeRect(1, 1, 14, 30);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(4, 3, 8, 7);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(4, 12, 8, 7);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(4, 21, 8, 7);
+    },
+    { maxAniso }
+  );
+
+  const manholeTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#484d57', '#3f444d'], 540);
+      ctx.fillStyle = '#262a32';
+      ctx.fillRect(6, 6, 20, 20);
+      ctx.fillStyle = '#474e59';
+      ctx.fillRect(8, 10, 16, 2);
+      ctx.fillRect(8, 15, 16, 2);
+      ctx.fillRect(8, 20, 16, 2);
+      ctx.fillRect(14, 8, 4, 16);
+    },
+    { maxAniso }
+  );
+
+  const trashBinTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#3a5e44', '#2e4c36', '#457051'], 541);
+      ctx.fillStyle = '#1f3324';
+      ctx.fillRect(0, 0, 32, 6);
+      ctx.fillStyle = '#5c7864';
+      for (let x = 4; x < 30; x += 6) ctx.fillRect(x, 8, 2, 20);
+    },
+    { maxAniso }
+  );
+
+  const dumpsterGreenTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#2c5938', '#23472d', '#376e45'], 542);
+      ctx.fillStyle = '#1b2026';
+      ctx.fillRect(0, 0, 32, 6);
+      ctx.fillStyle = '#6e4526';
+      ctx.fillRect(2, 22, 10, 8);
+      ctx.fillRect(20, 16, 8, 6);
+    },
+    { maxAniso }
+  );
+
+  const gasSignTex = createVoxelTexture(
+    128,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#991b1b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(0, h - 6, w, 6);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 19px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('POSTO 24H', w / 2, 24);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const metroSignTex = createVoxelTexture(
+    128,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(10, 9, 22, 22);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('M', 21, 26);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 17px sans-serif';
+      ctx.fillText('METRÔ', 78, 26);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const busSignTex = createVoxelTexture(
+    64,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('ÔNIBUS', w / 2, 25);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const newsstandSignTex = createVoxelTexture(
+    128,
+    40,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#7c2d12';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('JORNAIS', w / 2, 26);
+    },
+    { maxAniso, smooth: true }
+  );
+
+  const oliveCanvasTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#4e5d38', '#42502f', '#5a6b41', '#3b472a'], 560);
+      ctx.fillStyle = '#2d3620';
+      ctx.fillRect(0, 15, 32, 1);
+      ctx.fillRect(15, 0, 1, 32);
+    },
+    { maxAniso }
+  );
+
+  const sandbagTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#a3906b', '#94815e', '#b09d78'], 561);
+    },
+    { maxAniso }
+  );
+
+  const trafficConeTex = createVoxelTexture(
+    16,
+    16,
+    (ctx) => {
+      noisePixel(ctx, 16, 16, ['#ea580c', '#f97316', '#c2410c'], 562);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 5, 16, 4);
+    },
+    { maxAniso }
+  );
+
+  const grassTopBlockTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => noisePixel(ctx, 32, 32, ['#5e8f38', '#6ca144', '#79ab4d'], 565),
+    { maxAniso }
+  );
+
+  // Vertex colors enabled on batched world geometry for instant zero-cost contact AO!
+  const materials: MaterialBank = {
+    grassGround: new THREE.MeshStandardMaterial({
+      map: grassTopTex,
+      bumpMap: grassBumpTex,
+      bumpScale: 0.055,
+      roughness: 0.94,
+    }),
+    grassBlock: [
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: grassTopBlockTex, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.055, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
+      new THREE.MeshStandardMaterial({ map: grassSideTex, bumpMap: dirtBumpTex, bumpScale: 0.045, roughness: 0.92 }),
+    ],
+    dirt: new THREE.MeshStandardMaterial({ map: dirtTex, bumpMap: dirtBumpTex, bumpScale: 0.06, roughness: 0.95, vertexColors: true }),
+    stone: new THREE.MeshStandardMaterial({ map: stoneTex, bumpMap: stoneBump, bumpScale: 0.065, roughness: 0.88, vertexColors: true }),
+    mossyStoneBrick: new THREE.MeshStandardMaterial({
+      map: mossyStonePair.map,
+      bumpMap: mossyStonePair.bump,
+      bumpScale: 0.085,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    asphalt: new THREE.MeshStandardMaterial({
+      map: asphaltTex,
+      bumpMap: asphaltBumpTex,
+      bumpScale: 0.065,
+      roughness: 0.72,
+      metalness: 0.06,
+      vertexColors: true,
+    }),
+    roadStripe: new THREE.MeshStandardMaterial({
+      map: roadStripeTex,
+      bumpMap: asphaltBumpTex,
+      bumpScale: 0.04,
+      roughness: 0.74,
+      vertexColors: true,
+    }),
+    crosswalk: new THREE.MeshStandardMaterial({
+      map: crosswalkTex,
+      bumpMap: asphaltBumpTex,
+      bumpScale: 0.04,
+      roughness: 0.74,
+      vertexColors: true,
+    }),
+    sidewalk: new THREE.MeshStandardMaterial({
+      map: sidewalkTex,
+      bumpMap: sidewalkBumpTex,
+      bumpScale: 0.06,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    curb: new THREE.MeshStandardMaterial({
+      map: curbTex,
+      bumpMap: stoneBump,
+      bumpScale: 0.055,
+      roughness: 0.84,
+      vertexColors: true,
+    }),
+    tileFloor: new THREE.MeshStandardMaterial({
+      map: tileFloorTex,
+      bumpMap: tileFloorBump,
+      bumpScale: 0.03,
+      roughness: 0.42,
+      metalness: 0.08,
+      vertexColors: true,
+    }),
+    parquetFloor: new THREE.MeshStandardMaterial({
+      map: parquetPair.map,
+      bumpMap: parquetPair.bump,
+      bumpScale: 0.045,
+      roughness: 0.62,
+      vertexColors: true,
+    }),
+    kitchenTile: new THREE.MeshStandardMaterial({
+      map: kitchenTileTex,
+      bumpMap: tileFloorBump,
+      bumpScale: 0.03,
+      roughness: 0.36,
+      metalness: 0.08,
+      vertexColors: true,
+    }),
+    brick: new THREE.MeshStandardMaterial({
+      map: brickPair.map,
+      bumpMap: brickPair.bump,
+      bumpScale: 0.08,
+      roughness: 0.84,
+      vertexColors: true,
+    }),
+    darkBrick: new THREE.MeshStandardMaterial({
+      map: darkBrickPair.map,
+      bumpMap: darkBrickPair.bump,
+      bumpScale: 0.08,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    terracottaBrick: new THREE.MeshStandardMaterial({
+      map: terracottaPair.map,
+      bumpMap: terracottaPair.bump,
+      bumpScale: 0.08,
+      roughness: 0.82,
+      vertexColors: true,
+    }),
+    stuccoBeige: new THREE.MeshStandardMaterial({
+      map: stuccoBeigePair.map,
+      bumpMap: stuccoBeigePair.bump,
+      bumpScale: 0.04,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    stuccoSage: new THREE.MeshStandardMaterial({
+      map: stuccoSagePair.map,
+      bumpMap: stuccoSagePair.bump,
+      bumpScale: 0.04,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    stuccoBlue: new THREE.MeshStandardMaterial({
+      map: stuccoBluePair.map,
+      bumpMap: stuccoBluePair.bump,
+      bumpScale: 0.04,
+      roughness: 0.84,
+      vertexColors: true,
+    }),
+    officePanel: new THREE.MeshStandardMaterial({
+      map: officePanelPair.map,
+      bumpMap: officePanelPair.bump,
+      bumpScale: 0.045,
+      roughness: 0.44,
+      metalness: 0.42,
+      vertexColors: true,
+    }),
+    awningRed: new THREE.MeshStandardMaterial({ map: awningRedTex, roughness: 0.82, vertexColors: true }),
+    wood: new THREE.MeshStandardMaterial({ map: woodPair.map, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.78, vertexColors: true }),
+    darkWood: new THREE.MeshStandardMaterial({
+      map: darkWoodPair.map,
+      bumpMap: darkWoodPair.bump,
+      bumpScale: 0.055,
+      roughness: 0.76,
+      vertexColors: true,
+    }),
+    boardedWood: new THREE.MeshStandardMaterial({
+      map: boardedWoodTex,
+      bumpMap: woodPair.bump,
+      bumpScale: 0.06,
+      roughness: 0.85,
+      vertexColors: true,
+    }),
+    whiteConcrete: new THREE.MeshStandardMaterial({
+      map: whiteConcretePair.map,
+      bumpMap: whiteConcretePair.bump,
+      bumpScale: 0.045,
+      roughness: 0.84,
+      vertexColors: true,
+    }),
+    beigeConcrete: new THREE.MeshStandardMaterial({
+      map: beigeConcretePair.map,
+      bumpMap: beigeConcretePair.bump,
+      bumpScale: 0.045,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    grimeConcrete: new THREE.MeshStandardMaterial({
+      map: grimeConcretePair.map,
+      bumpMap: grimeConcretePair.bump,
+      bumpScale: 0.055,
+      roughness: 0.88,
+      vertexColors: true,
+    }),
+    blueWall: new THREE.MeshStandardMaterial({
+      map: blueWallPair.map,
+      bumpMap: blueWallPair.bump,
+      bumpScale: 0.035,
+      roughness: 0.78,
+      vertexColors: true,
+    }),
+    barrierStripe: new THREE.MeshStandardMaterial({
+      map: barrierStripeTex,
+      bumpMap: grimeConcretePair.bump,
+      bumpScale: 0.04,
+      roughness: 0.76,
+      vertexColors: true,
+    }),
+    cobble: new THREE.MeshStandardMaterial({
+      map: cobblePair.map,
+      bumpMap: cobblePair.bump,
+      bumpScale: 0.08,
+      roughness: 0.86,
+      vertexColors: true,
+    }),
+    roof: new THREE.MeshStandardMaterial({ map: roofPair.map, bumpMap: roofPair.bump, bumpScale: 0.07, roughness: 0.74, vertexColors: true }),
+    slateRoof: new THREE.MeshStandardMaterial({
+      map: slateRoofPair.map,
+      bumpMap: slateRoofPair.bump,
+      bumpScale: 0.07,
+      roughness: 0.68,
+      vertexColors: true,
+    }),
+    window: new THREE.MeshStandardMaterial({
+      map: windowTex,
+      bumpMap: windowBump,
+      bumpScale: 0.055,
+      roughness: 0.18,
+      metalness: 0.35,
+      vertexColors: true,
+    }),
+    brokenWindow: new THREE.MeshStandardMaterial({
+      map: brokenWindowTex,
+      bumpMap: windowBump,
+      bumpScale: 0.06,
+      roughness: 0.36,
+      metalness: 0.2,
+      vertexColors: true,
+    }),
+    modernGlass: new THREE.MeshStandardMaterial({
+      map: modernGlassTex,
+      bumpMap: windowBump,
+      bumpScale: 0.035,
+      roughness: 0.14,
+      metalness: 0.55,
+      vertexColors: true,
+    }),
+    groceryShelf: new THREE.MeshStandardMaterial({ map: groceryShelfTex, roughness: 0.6, vertexColors: true }),
+    log: new THREE.MeshStandardMaterial({ map: logPair.map, bumpMap: logPair.bump, bumpScale: 0.07, roughness: 0.92, vertexColors: true }),
+    leaves: new THREE.MeshStandardMaterial({ map: leavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.88, vertexColors: true }),
+    pineLeaves: new THREE.MeshStandardMaterial({ map: pineLeavesTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.88, vertexColors: true }),
+    flowerGrass: new THREE.MeshStandardMaterial({ map: flowerGrassTex, bumpMap: leavesBump, bumpScale: 0.05, roughness: 0.88, vertexColors: true }),
+    moss: new THREE.MeshStandardMaterial({ map: mossTex, bumpMap: leavesBump, bumpScale: 0.06, roughness: 0.94, vertexColors: true }),
+    vine: new THREE.MeshStandardMaterial({ map: vineTex, transparent: true, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.85, vertexColors: true }),
+    weedTuft: new THREE.MeshStandardMaterial({
+      map: weedTuftTex,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+    }),
+    chainFence: new THREE.MeshStandardMaterial({
+      map: chainFenceTex,
+      transparent: true,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
+      metalness: 0.72,
+      roughness: 0.38,
+      vertexColors: true,
+    }),
+    biohazardBanner: new THREE.MeshStandardMaterial({
+      map: biohazardBannerTex,
+      transparent: true,
+      alphaTest: 0.4,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+      vertexColors: true,
+    }),
+    highwaySign: new THREE.MeshStandardMaterial({ map: highwaySignTex, side: THREE.DoubleSide, roughness: 0.35, metalness: 0.2, vertexColors: true }),
+    stopSign: new THREE.MeshStandardMaterial({ map: stopSignTex, side: THREE.DoubleSide, roughness: 0.32, metalness: 0.25, vertexColors: true }),
+    warningSign: new THREE.MeshStandardMaterial({ map: warningSignTex, side: THREE.DoubleSide, roughness: 0.32, metalness: 0.25, vertexColors: true }),
+    policeSign: new THREE.MeshStandardMaterial({ map: policeSignTex, emissive: 0x1e3a8a, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
+    marketSign: new THREE.MeshStandardMaterial({ map: marketSignTex, emissive: 0x065f46, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
+    trafficLight: new THREE.MeshStandardMaterial({ map: trafficLightTex, emissive: 0x334155, emissiveIntensity: 0.45, roughness: 0.4, vertexColors: true }),
+    manhole: new THREE.MeshStandardMaterial({ map: manholeTex, bumpMap: stoneBump, bumpScale: 0.05, metalness: 0.55, roughness: 0.55, vertexColors: true }),
+    trashBin: new THREE.MeshStandardMaterial({ map: trashBinTex, metalness: 0.35, roughness: 0.55, vertexColors: true }),
+    dumpsterGreen: new THREE.MeshStandardMaterial({ map: dumpsterGreenTex, metalness: 0.45, roughness: 0.58, vertexColors: true }),
+    rust: new THREE.MeshStandardMaterial({ map: rustPair.map, bumpMap: rustPair.bump, bumpScale: 0.07, metalness: 0.5, roughness: 0.78, vertexColors: true }),
+    schoolBusRust: new THREE.MeshStandardMaterial({
+      map: schoolBusPair.map,
+      bumpMap: schoolBusPair.bump,
+      bumpScale: 0.055,
+      metalness: 0.4,
+      roughness: 0.5,
+      vertexColors: true,
+    }),
+    rustedRedCar: new THREE.MeshStandardMaterial({
+      map: redCarPair.map,
+      bumpMap: redCarPair.bump,
+      bumpScale: 0.055,
+      metalness: 0.46,
+      roughness: 0.4,
+      vertexColors: true,
+    }),
+    policeCar: new THREE.MeshStandardMaterial({
+      map: policeCarPair.map,
+      bumpMap: policeCarPair.bump,
+      bumpScale: 0.045,
+      metalness: 0.52,
+      roughness: 0.34,
+      vertexColors: true,
+    }),
+    silverCar: new THREE.MeshStandardMaterial({
+      map: silverCarPair.map,
+      bumpMap: silverCarPair.bump,
+      bumpScale: 0.045,
+      metalness: 0.65,
+      roughness: 0.32,
+      vertexColors: true,
+    }),
+    whiteVan: new THREE.MeshStandardMaterial({
+      map: whiteVanPair.map,
+      bumpMap: whiteVanPair.bump,
+      bumpScale: 0.045,
+      metalness: 0.35,
+      roughness: 0.42,
+      vertexColors: true,
+    }),
+    corrugatedMetal: new THREE.MeshStandardMaterial({
+      map: corrugatedTex,
+      bumpMap: corrugatedBump,
+      bumpScale: 0.07,
+      metalness: 0.68,
+      roughness: 0.48,
+      vertexColors: true,
+    }),
+    ruin: new THREE.MeshStandardMaterial({
+      map: mossyStonePair.map,
+      bumpMap: mossyStonePair.bump,
+      bumpScale: 0.08,
+      color: 0xb8b3aa,
+      roughness: 0.9,
+      vertexColors: true,
+    }),
+    crate: new THREE.MeshStandardMaterial({ map: crateTex, bumpMap: woodPair.bump, bumpScale: 0.055, roughness: 0.8, vertexColors: true }),
+    bookshelf: new THREE.MeshStandardMaterial({ map: bookshelfTex, roughness: 0.76, vertexColors: true }),
+    metal: new THREE.MeshStandardMaterial({ color: 0x454c57, metalness: 0.75, roughness: 0.38, vertexColors: true }),
+    redMetal: new THREE.MeshStandardMaterial({ color: 0xb5342c, metalness: 0.52, roughness: 0.4, vertexColors: true }),
+    blueMetal: new THREE.MeshStandardMaterial({ color: 0x2f538a, metalness: 0.55, roughness: 0.38, vertexColors: true }),
+    yellowMetal: new THREE.MeshStandardMaterial({ color: 0xb89328, metalness: 0.52, roughness: 0.4, vertexColors: true }),
+    militaryGreen: new THREE.MeshStandardMaterial({ color: 0x4b5e36, metalness: 0.25, roughness: 0.68, vertexColors: true }),
+    water: new THREE.MeshStandardMaterial({
+      color: 0x356878,
+      emissive: 0x16414f,
+      emissiveIntensity: 0.35,
+      roughness: 0.1,
+      metalness: 0.25,
+      vertexColors: true,
+    }),
+    bedRed: new THREE.MeshStandardMaterial({ color: 0x8f2929, roughness: 0.88, vertexColors: true }),
+    sofaBlue: new THREE.MeshStandardMaterial({ color: 0x2d4870, roughness: 0.85, vertexColors: true }),
+    pillowWhite: new THREE.MeshStandardMaterial({ color: 0xd1cec5, roughness: 0.9, vertexColors: true }),
+    lampGlow: new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfde047, emissiveIntensity: 0.35, roughness: 0.25 }),
+    neonSignGlow: new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.55, roughness: 0.25 }),
+    redNeonGlow: new THREE.MeshStandardMaterial({ color: 0xf87171, emissive: 0xdc2626, emissiveIntensity: 0.75, roughness: 0.25 }),
+    headlightGlow: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, emissive: 0xfef9c3, emissiveIntensity: 0.2, roughness: 0.2 }),
+    emberGlow: new THREE.MeshStandardMaterial({ color: 0xfb923c, emissive: 0xff6b1a, emissiveIntensity: 3.4, roughness: 0.45 }),
+    toxicGlow: new THREE.MeshStandardMaterial({ color: 0x84cc16, emissive: 0x65a30d, emissiveIntensity: 2.0, roughness: 0.35 }),
+    sandbag: new THREE.MeshStandardMaterial({ map: sandbagTex, roughness: 0.94, vertexColors: true }),
+    gasSign: new THREE.MeshStandardMaterial({ map: gasSignTex, emissive: 0x7f1d1d, emissiveIntensity: 0.45, roughness: 0.35, vertexColors: true }),
+    metroSign: new THREE.MeshStandardMaterial({ map: metroSignTex, emissive: 0x0284c7, emissiveIntensity: 0.55, roughness: 0.35, vertexColors: true }),
+    busSign: new THREE.MeshStandardMaterial({ map: busSignTex, side: THREE.DoubleSide, roughness: 0.38, vertexColors: true }),
+    newsstandSign: new THREE.MeshStandardMaterial({ map: newsstandSignTex, roughness: 0.45, vertexColors: true }),
+    oliveCanvas: new THREE.MeshStandardMaterial({ map: oliveCanvasTex, roughness: 0.92, vertexColors: true }),
+    trafficCone: new THREE.MeshStandardMaterial({ map: trafficConeTex, roughness: 0.48, vertexColors: true }),
+  };
+
+  function makeZombieFace(skinPalette: string[], eyeColorHex: string): THREE.CanvasTexture {
+    return createVoxelTexture(
+      16,
+      16,
+      (ctx) => {
+        noisePixel(ctx, 16, 16, skinPalette, 610);
+        ctx.fillStyle = eyeColorHex;
+        ctx.fillRect(2, 6, 4, 2);
+        ctx.fillRect(10, 6, 4, 2);
+        ctx.fillStyle = '#1b2914';
+        ctx.fillRect(6, 9, 4, 2);
+        ctx.fillRect(4, 12, 8, 2);
+        ctx.fillStyle = '#7f1d1d';
+        ctx.fillRect(5, 13, 6, 3);
+      },
+      { maxAniso }
+    );
+  }
+
+  function buildHeadMaterials(skinPalette: string[], faceTex: THREE.CanvasTexture, hatColor: number | null = null): THREE.MeshStandardMaterial[] {
+    const skinMat = new THREE.MeshStandardMaterial({
+      map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, skinPalette, 611), { maxAniso }),
+      roughness: 0.82,
+    });
+    const topMat = hatColor ? new THREE.MeshStandardMaterial({ color: hatColor, roughness: 0.55, metalness: 0.25 }) : skinMat;
+    return [skinMat, skinMat, topMat, skinMat, new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.82 }), skinMat];
+  }
+
+  const greenSkin = ['#588742', '#4c7538', '#66994d', '#416630'];
+  const feralSkin = ['#737867', '#65695b', '#827366'];
+  const bruteSkin = ['#485e3d', '#3b4f32', '#526b46'];
+  const toxicSkin = ['#548738', '#68a33b', '#47752e'];
+
+  const zombieAppearances: Record<string, ZombieAppearance> = {
+    walker: {
+      headMats: buildHeadMaterials(greenSkin, makeZombieFace(greenSkin, '#1a2414')),
+      skinMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, greenSkin, 620), { maxAniso }),
+        roughness: 0.82,
+      }),
+      shirtMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(
+          16,
+          16,
+          (ctx) => {
+            noisePixel(ctx, 16, 16, ['#328fa3', '#29778a', '#3ca3ba'], 621);
+            ctx.fillStyle = '#538a3b';
+            ctx.fillRect(3, 10, 4, 4);
+          },
+          { maxAniso }
+        ),
+        roughness: 0.86,
+      }),
+      pantsMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#463c8a', '#382f70'], 622), { maxAniso }),
+        roughness: 0.88,
+      }),
+      eyeColor: 0xef4444,
+      hatType: 'none',
+    },
+    runner: {
+      headMats: buildHeadMaterials(feralSkin, makeZombieFace(feralSkin, '#dc2626')),
+      skinMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, feralSkin, 623), { maxAniso }),
+        roughness: 0.82,
+      }),
+      shirtMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(
+          16,
+          16,
+          (ctx) => {
+            noisePixel(ctx, 16, 16, ['#633636', '#4f2828'], 624);
+            ctx.fillStyle = '#991b1b';
+            ctx.fillRect(4, 3, 8, 7);
+          },
+          { maxAniso }
+        ),
+        roughness: 0.85,
+      }),
+      pantsMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#332f2e', '#262322'], 625), { maxAniso }),
+        roughness: 0.88,
+      }),
+      eyeColor: 0xff2222,
+      hatType: 'none',
+    },
+    brute: {
+      headMats: buildHeadMaterials(bruteSkin, makeZombieFace(bruteSkin, '#f59e0b'), 0x334155),
+      skinMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, bruteSkin, 626), { maxAniso }),
+        roughness: 0.82,
+      }),
+      shirtMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(
+          16,
+          16,
+          (ctx) => {
+            noisePixel(ctx, 16, 16, ['#283548', '#1e293b', '#3b4a61'], 627);
+            ctx.fillStyle = '#eab308';
+            ctx.fillRect(2, 2, 12, 2);
+          },
+          { maxAniso }
+        ),
+        roughness: 0.6,
+        metalness: 0.25,
+      }),
+      pantsMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#273245', '#1b2433'], 628), { maxAniso }),
+        roughness: 0.82,
+      }),
+      eyeColor: 0xf59e0b,
+      hatType: 'riot_helmet',
+    },
+    spitter: {
+      headMats: buildHeadMaterials(toxicSkin, makeZombieFace(toxicSkin, '#a3e635')),
+      skinMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, toxicSkin, 629), { maxAniso }),
+        roughness: 0.78,
+      }),
+      shirtMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(
+          16,
+          16,
+          (ctx) => {
+            noisePixel(ctx, 16, 16, ['#4e5e36', '#3d4a29'], 630);
+            ctx.fillStyle = '#84cc16';
+            ctx.fillRect(3, 4, 4, 4);
+            ctx.fillRect(9, 8, 4, 5);
+          },
+          { maxAniso }
+        ),
+        roughness: 0.82,
+      }),
+      pantsMat: new THREE.MeshStandardMaterial({
+        map: createVoxelTexture(16, 16, (c) => noisePixel(c, 16, 16, ['#3a402f', '#2c3023'], 631), { maxAniso }),
+        roughness: 0.85,
+      }),
+      eyeColor: 0xa3e635,
+      hatType: 'toxic_cysts',
+    },
+  };
+
+  return { materials, zombieAppearances };
+}
