@@ -6,23 +6,25 @@ import {
   createKeyMesh,
   createWorldWeaponMesh,
 } from './entities';
-import { applyWindSway, type MaterialBank } from './textures';
+import type { MaterialBank } from './textures';
 import {
   CHUNK_GRID_HALF,
   CHUNK_SIZE as TERRAIN_CHUNK_SIZE,
   CITY_HALF_SIZE,
+  configureProceduralTerrain,
+  createSeededRng,
   CREEK_WATER_Y,
   extractFlatPads,
   getCreekInfo,
   getEastCreekX,
   getNorthCreekZ,
   getTerrainHeight,
+  getWaterfallPondPos,
+  getWestCreekBaseX,
   getWestCreekX,
   isNearForestCreek,
   MAP_HALF_SIZE,
   WATERFALL_POND_RADIUS,
-  WATERFALL_POND_X,
-  WATERFALL_POND_Z,
 } from './terrain';
 import {
   MAP_CATALOG,
@@ -979,10 +981,12 @@ export function getDefaultCityItems(): PlacedMapItem[] {
   return items;
 }
 
-export function generateRandomCityItems(): PlacedMapItem[] {
+export function generateProceduralCityItems(seed: number): PlacedMapItem[] {
+  configureProceduralTerrain(seed);
+  const rng = createSeededRng(seed);
   const items: PlacedMapItem[] = [];
   let seq = 1;
-  const uid = () => `gen_${Date.now().toString(36)}_${seq++}`;
+  const uid = () => `proc_${seed.toString(36)}_${seq++}`;
   const push = (
     type: MapItemType,
     x: number,
@@ -992,141 +996,254 @@ export function generateRandomCityItems(): PlacedMapItem[] {
   ) => {
     items.push({ id: uid(), type, x, z, rotY, ...extra });
   };
-  const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)];
-  const rand = (min: number, max: number) => min + Math.random() * (max - min);
+  const pick = <T,>(arr: T[]): T => arr[Math.floor(rng() * arr.length)];
+  const rand = (min: number, max: number) => min + rng() * (max - min);
+
+  // Spatial exclusion footprints so roads, buildings, plazas, trails & trees NEVER overlap
+  interface Rect2D {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  }
+  const roadRects: Rect2D[] = [];
+  const buildingRects: Rect2D[] = [];
+  const trailSegments: Array<{ x0: number; z0: number; x1: number; z1: number; r: number }> = [];
+  const plazaRect: Rect2D = { minX: -14.0, maxX: 14.0, minZ: -14.0, maxZ: 14.0 };
+
+  const overlapsRect = (a: Rect2D, b: Rect2D, pad = 0): boolean =>
+    a.maxX + pad > b.minX && a.minX - pad < b.maxX && a.maxZ + pad > b.minZ && a.minZ - pad < b.maxZ;
+
+  const catalogMap = new Map(MAP_CATALOG.map((c) => [c.type, c]));
+
+  const computeOrientedRect = (type: MapItemType, x: number, z: number, rotY: number, wOverride?: number, dOverride?: number): Rect2D => {
+    const cat = catalogMap.get(type);
+    const w = wOverride ?? cat?.w ?? 4;
+    const d = dOverride ?? cat?.d ?? 4;
+    const c = Math.abs(Math.cos(rotY));
+    const s = Math.abs(Math.sin(rotY));
+    const hw = (w * c + d * s) * 0.5;
+    const hd = (w * s + d * c) * 0.5;
+    return { minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd };
+  };
+
+  const tryPushBuilding = (
+    type: MapItemType,
+    x: number,
+    z: number,
+    rotY: number,
+    extra?: Partial<PlacedMapItem>,
+    pad = 0.85
+  ): boolean => {
+    const rect = computeOrientedRect(type, x, z, rotY, extra?.w, extra?.d);
+    if (overlapsRect(rect, plazaRect, pad)) return false;
+    if (roadRects.some((r) => overlapsRect(rect, r, 0.35))) return false;
+    if (buildingRects.some((b) => overlapsRect(rect, b, pad))) return false;
+    buildingRects.push(rect);
+    push(type, x, z, rotY, extra);
+    return true;
+  };
+
+  const canPlaceTree = (x: number, z: number, radius = 3.2): boolean => {
+    const rect: Rect2D = { minX: x - radius, maxX: x + radius, minZ: z - radius, maxZ: z + radius };
+    if (overlapsRect(rect, plazaRect, 0.5)) return false;
+    if (roadRects.some((r) => overlapsRect(rect, r, 0.8))) return false;
+    if (buildingRects.some((b) => overlapsRect(rect, b, 0.8))) return false;
+    if (isNearForestCreek(x, z, 11.5)) return false;
+    for (let i = 0; i < trailSegments.length; i++) {
+      const seg = trailSegments[i];
+      const dx = seg.x1 - seg.x0;
+      const dz = seg.z1 - seg.z0;
+      const lenSq = dx * dx + dz * dz;
+      const t = lenSq > 0.001 ? Math.max(0, Math.min(1, ((x - seg.x0) * dx + (z - seg.z0) * dz) / lenSq)) : 0;
+      const px = seg.x0 + t * dx;
+      const pz = seg.z0 + t * dz;
+      if (Math.hypot(x - px, z - pz) < seg.r + radius * 0.65) return false;
+    }
+    return true;
+  };
 
   // 1. Always keep central plaza & workbench-adjacent fire barrel open for safe spawning
   push('plaza_central', 0, 0, 0);
   push('fire_barrel', -7.2, -2.5, 0);
 
-  // 2. Seamless Connected 11x11 Road Grid (10x10 Blocks, ±253)
+  // 2. Seamless Connected 13x13 Road Grid (12x12 = 144 Blocks of 44x44m, city boundary ±346)
   const xBands: Array<[number, number]> = [
-    [-237, -228],
-    [-191.5, -182.5],
-    [-146, -137],
-    [-100.5, -91.5],
-    [-53, -43],
+    [-330, -320],
+    [-276, -266],
+    [-222, -212],
+    [-168, -158],
+    [-114, -104],
+    [-60, -50],
     [-6, 6],
-    [43, 53],
-    [91.5, 100.5],
-    [137, 146],
-    [182.5, 191.5],
-    [228, 237],
+    [50, 60],
+    [104, 114],
+    [158, 168],
+    [212, 222],
+    [266, 276],
+    [320, 330],
   ];
   const zBands: Array<[number, number]> = [
-    [-237, -228],
-    [-191.5, -182.5],
-    [-146, -137],
-    [-100.5, -91.5],
-    [-53, -43],
+    [-330, -320],
+    [-276, -266],
+    [-222, -212],
+    [-168, -158],
+    [-114, -104],
+    [-60, -50],
     [-6, 6],
-    [43, 53],
-    [91.5, 100.5],
-    [137, 146],
-    [182.5, 191.5],
-    [228, 237],
+    [50, 60],
+    [104, 114],
+    [158, 168],
+    [212, 222],
+    [266, 276],
+    [320, 330],
   ];
   const intervals: Array<[number, number]> = [
-    [-253, -237],
-    [-228, -191.5],
-    [-182.5, -146],
-    [-137, -100.5],
-    [-91.5, -53],
-    [-43, -6],
-    [6, 43],
-    [53, 91.5],
-    [100.5, 137],
-    [146, 182.5],
-    [191.5, 228],
-    [237, 253],
+    [-346, -330],
+    [-320, -276],
+    [-266, -222],
+    [-212, -168],
+    [-158, -114],
+    [-104, -60],
+    [-50, -6],
+    [6, 50],
+    [60, 104],
+    [114, 158],
+    [168, 212],
+    [222, 266],
+    [276, 320],
+    [330, 346],
   ];
 
-  xBands.forEach(([x0, x1]) => {
-    zBands.forEach(([z0, z1]) => {
-      push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
-        w: x1 - x0,
-        d: z1 - z0,
-        variant: 0,
-      });
+  const pushRoadRect = (rx0: number, rx1: number, rz0: number, rz1: number, variant: number) => {
+    if (rx1 - rx0 < 0.5 || rz1 - rz0 < 0.5) return;
+    roadRects.push({ minX: rx0, maxX: rx1, minZ: rz0, maxZ: rz1 });
+    push('asphalt_rect', (rx0 + rx1) / 2, (rz0 + rz1) / 2, 0, {
+      w: rx1 - rx0,
+      d: rz1 - rz0,
+      variant,
+    });
+  };
+
+  // Intersections (skip (0,0) center plaza!)
+  xBands.forEach(([x0, x1], xi) => {
+    zBands.forEach(([z0, z1], zi) => {
+      if (xi === 6 && zi === 6) return;
+      pushRoadRect(x0, x1, z0, z1, 0);
     });
   });
 
+  // N-S Road segments (split cleanly around central plaza ±13.1)
   xBands.forEach(([x0, x1], xi) => {
     intervals.forEach(([z0, z1], zi) => {
-      if ((xi === 0 || xi === 10) && (zi === 0 || zi === 11)) return;
-      push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
-        w: x1 - x0,
-        d: z1 - z0,
-        variant: xi >= 1 && xi <= 9 ? 1 : 0,
-      });
+      if ((xi === 0 || xi === 12) && (zi === 0 || zi === 13)) return;
+      const varId = xi >= 1 && xi <= 11 ? 1 : 0;
+      if (xi === 6 && zi === 6) {
+        pushRoadRect(x0, x1, z0, -13.1, varId);
+      } else if (xi === 6 && zi === 7) {
+        pushRoadRect(x0, x1, 13.1, z1, varId);
+      } else {
+        pushRoadRect(x0, x1, z0, z1, varId);
+      }
     });
   });
 
+  // E-W Road segments (split cleanly around central plaza ±13.1)
   zBands.forEach(([z0, z1], zi) => {
     intervals.forEach(([x0, x1], xi) => {
-      if ((zi === 0 || zi === 10) && (xi === 0 || xi === 11)) return;
-      push('asphalt_rect', (x0 + x1) / 2, (z0 + z1) / 2, 0, {
-        w: x1 - x0,
-        d: z1 - z0,
-        variant: zi >= 1 && zi <= 9 ? 2 : 0,
-      });
+      if ((zi === 0 || zi === 12) && (xi === 0 || xi === 13)) return;
+      const varId = zi >= 1 && zi <= 11 ? 2 : 0;
+      if (zi === 6 && xi === 6) {
+        pushRoadRect(x0, -13.1, z0, z1, varId);
+      } else if (zi === 6 && xi === 7) {
+        pushRoadRect(13.1, x1, z0, z1, varId);
+      } else {
+        pushRoadRect(x0, x1, z0, z1, varId);
+      }
     });
   });
 
-  // Crosswalks around Central Plaza & main intersections
+  // Crosswalks around Central Plaza & main avenues
   [
-    [0, -14.5, 0, 10, 2.6],
-    [0, 14.5, 0, 10, 2.6],
-    [-14.5, 0, Math.PI / 2, 10, 2.6],
-    [14.5, 0, Math.PI / 2, 10, 2.6],
-    [0, -41.5, 0, 10, 2.4],
-    [0, 41.5, 0, 10, 2.4],
-    [-41.5, 0, Math.PI / 2, 10, 2.4],
-    [41.5, 0, Math.PI / 2, 10, 2.4],
-    [0, -90, 0, 10, 2.4],
-    [0, 90, 0, 10, 2.4],
-    [0, -181, 0, 10, 2.4],
-    [0, 181, 0, 10, 2.4],
+    [0, -14.5, 0, 12, 2.6],
+    [0, 14.5, 0, 12, 2.6],
+    [-14.5, 0, Math.PI / 2, 12, 2.6],
+    [14.5, 0, Math.PI / 2, 12, 2.6],
+    [0, -48.5, 0, 12, 2.4],
+    [0, 48.5, 0, 12, 2.4],
+    [-48.5, 0, Math.PI / 2, 12, 2.4],
+    [48.5, 0, Math.PI / 2, 12, 2.4],
+    [0, -102.5, 0, 12, 2.4],
+    [0, 102.5, 0, 12, 2.4],
+    [0, -210.5, 0, 12, 2.4],
+    [0, 210.5, 0, 12, 2.4],
   ].forEach(([cx, cz, r, w, d]) => push('crosswalk', cx, cz, r, { w, d }));
 
   // Traffic lights & signs at intersections
   [
-    [-6.6, -6.6, 0],
-    [6.6, 6.6, Math.PI],
-    [-6.6, -42.5, 0],
-    [6.6, 42.5, Math.PI],
-    [-6.6, -181, 0],
-    [6.6, 181, Math.PI],
+    [-6.6, -13.6, 0],
+    [6.6, 13.6, Math.PI],
+    [-6.6, -49.5, 0],
+    [6.6, 49.5, Math.PI],
+    [-6.6, -157.5, 0],
+    [6.6, 157.5, Math.PI],
+    [-6.6, -265.5, 0],
+    [6.6, 265.5, Math.PI],
   ].forEach(([tx, tz, rot]) => push('traffic_light', tx, tz, rot));
-  push('sign_stop', -6.8, -13.8, 0);
-  push('sign_stop', 6.8, 13.8, Math.PI);
-  push('sign_warning', 6.8, -42.5, 0);
-  push('sign_warning', -6.8, 42.5, Math.PI);
-  push('sign_highway', 6.2, pick([-42.5, 42.5, -181]), 0);
+  push('sign_stop', -6.8, -14.2, 0);
+  push('sign_stop', 6.8, 14.2, Math.PI);
+  push('sign_warning', 6.8, -49.5, 0);
+  push('sign_warning', -6.8, 49.5, Math.PI);
+  push('sign_highway', 6.2, pick([-49.5, 49.5, -210.5]), 0);
 
-  // Overpass & Ferris Wheel
-  if (Math.random() > 0.15) {
-    const ovPos = pick([-72, 72, -187, 187]);
-    push('overpass', 0, ovPos, Math.random() > 0.5 ? 0 : Math.PI / 2);
+  // Overpass strictly aligned over a real 10m-wide road centerline (±109 or ±217) so it never slices through houses
+  let ovAxisNS = false;
+  let ovCoord = 109;
+  if (rng() > 0.1) {
+    ovCoord = pick([-109, 109, -217, 217]);
+    ovAxisNS = rng() > 0.5;
+    push('overpass', ovAxisNS ? ovCoord : 0, ovAxisNS ? 0 : ovCoord, ovAxisNS ? Math.PI / 2 : 0);
   }
-  const fwSpot = pick([[-72, -244], [72, -244], [-72, 244], [72, 244]]);
+  const fwSpot = pick([[-109, -338], [109, -338], [-109, 338], [109, 338]]);
   push('ferris_wheel', fwSpot[0], fwSpot[1], 0);
+  buildingRects.push(computeOrientedRect('ferris_wheel', fwSpot[0], fwSpot[1], 0, 36, 12));
 
-  // 3. Build 100 City Blocks (10x10) with randomized district assignments
+  // 3. Build 144 City Blocks (12x12, 44x44m each) with rich procedural districts & new buildings
   const blockRanges: Array<[number, number]> = [
-    [-228, -191.5],
-    [-182.5, -146],
-    [-137, -100.5],
-    [-91.5, -53],
-    [-43, -6],
-    [6, 43],
-    [53, 91.5],
-    [100.5, 137],
-    [146, 182.5],
-    [191.5, 228],
+    [-320, -276],
+    [-266, -222],
+    [-212, -168],
+    [-158, -114],
+    [-104, -60],
+    [-50, -6],
+    [6, 50],
+    [60, 104],
+    [114, 158],
+    [168, 212],
+    [222, 266],
+    [276, 320],
   ];
 
-  type BlockRole = 'hospital' | 'police' | 'market' | 'church' | 'park' | 'downtown' | 'residential' | 'ruins' | 'gas' | 'military' | 'construction';
+  type BlockRole =
+    | 'hospital'
+    | 'police'
+    | 'fire'
+    | 'bank'
+    | 'pharmacy'
+    | 'school'
+    | 'warehouse'
+    | 'diner'
+    | 'motel'
+    | 'market'
+    | 'church'
+    | 'park'
+    | 'downtown'
+    | 'residential'
+    | 'ruins'
+    | 'gas'
+    | 'military'
+    | 'construction';
+
   const allBlocks: Array<{ xi: number; zi: number; xMin: number; xMax: number; zMin: number; zMax: number; role: BlockRole }> = [];
 
   blockRanges.forEach(([xMin, xMax], xi) => {
@@ -1135,35 +1252,43 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     });
   });
 
+  // Core 4 blocks around central plaza always feature essential services + variety
   const innerIndices = allBlocks
     .map((b, i) => ({ b, i }))
-    .filter(({ b }) => (b.xi === 4 || b.xi === 5) && (b.zi === 4 || b.zi === 5))
+    .filter(({ b }) => (b.xi === 5 || b.xi === 6) && (b.zi === 5 || b.zi === 6))
     .map(({ i }) => i);
   for (let i = innerIndices.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [innerIndices[i], innerIndices[j]] = [innerIndices[j], innerIndices[i]];
   }
-
   allBlocks[innerIndices[0]].role = 'hospital';
   allBlocks[innerIndices[1]].role = 'police';
-  allBlocks[innerIndices[2]].role = 'market';
-  allBlocks[innerIndices[3]].role = pick(['downtown', 'church']);
+  allBlocks[innerIndices[2]].role = pick(['bank', 'fire']);
+  allBlocks[innerIndices[3]].role = pick(['market', 'pharmacy', 'diner']);
 
   const outerIndices = allBlocks.map((_, i) => i).filter((i) => !innerIndices.includes(i));
   for (let i = outerIndices.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [outerIndices[i], outerIndices[j]] = [outerIndices[j], outerIndices[i]];
   }
   const specialRoles: BlockRole[] = [
-    'gas', 'military', 'construction', 'park', 'hospital', 'market', 'police', 'gas', 'park',
-    'hospital', 'police', 'military', 'market', 'construction', 'park', 'church', 'gas',
+    'fire', 'bank', 'pharmacy', 'school', 'warehouse', 'diner', 'motel',
+    'gas', 'military', 'construction', 'park', 'hospital', 'market', 'police', 'church',
+    'fire', 'bank', 'pharmacy', 'school', 'warehouse', 'diner', 'motel',
+    'gas', 'military', 'construction', 'park', 'hospital', 'market', 'police', 'church',
+    'school', 'warehouse', 'motel', 'diner', 'pharmacy', 'bank', 'fire', 'park',
   ];
   specialRoles.forEach((role, idx) => {
     if (idx < outerIndices.length) allBlocks[outerIndices[idx]].role = role;
   });
 
   outerIndices.slice(specialRoles.length).forEach((idx) => {
-    allBlocks[idx].role = pick(['downtown', 'downtown', 'residential', 'residential', 'ruins', 'church']);
+    allBlocks[idx].role = pick([
+      'downtown', 'downtown', 'downtown',
+      'residential', 'residential', 'residential',
+      'ruins', 'ruins',
+      'diner', 'pharmacy', 'motel', 'warehouse', 'school', 'church',
+    ]);
   });
 
   allBlocks.forEach((blk) => {
@@ -1171,122 +1296,192 @@ export function generateRandomCityItems(): PlacedMapItem[] {
     const cz = (blk.zMin + blk.zMax) / 2;
     const w = blk.xMax - blk.xMin;
     const d = blk.zMax - blk.zMin;
-    const isInner = blk.xi >= 3 && blk.xi <= 6 && blk.zi >= 3 && blk.zi <= 6;
+    const isInner = blk.xi >= 4 && blk.xi <= 7 && blk.zi >= 4 && blk.zi <= 7;
 
     if (blk.role !== 'park') {
       push('sidewalk_rect', cx, cz, 0, { w, d, variant: isInner ? 1 : 0 });
     }
 
+    // 4 spacious quadrants inside 44x44m block (±11m from block center -> generous alleys & sidewalk margin)
     const slots = [
-      { x: cx - 9, z: cz - 9, rot: pick([Math.PI, -Math.PI / 2]) },
-      { x: cx + 9, z: cz - 9, rot: pick([Math.PI, Math.PI / 2]) },
-      { x: cx - 9, z: cz + 9, rot: pick([0, -Math.PI / 2]) },
-      { x: cx + 9, z: cz + 9, rot: pick([0, Math.PI / 2]) },
+      { x: cx - 11, z: cz - 11, rot: pick([Math.PI, -Math.PI / 2]) },
+      { x: cx + 11, z: cz - 11, rot: pick([Math.PI, Math.PI / 2]) },
+      { x: cx - 11, z: cz + 11, rot: pick([0, -Math.PI / 2]) },
+      { x: cx + 11, z: cz + 11, rot: pick([0, Math.PI / 2]) },
     ];
 
     if (blk.role === 'hospital') {
-      push('hospital', cx - 8, cz - 9, Math.PI);
-      push('van_white', cx + 11, cz - 13, Math.PI / 2);
-      push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 1 });
-      push('corner_shop', cx - 9, cz + 9, 0, { variant: 0 });
-      push('building_office', cx + 9, cz - 9, Math.PI, { floors: 3 });
-      push('fire_barrel', cx + 14, cz + 14, 0);
+      tryPushBuilding('hospital', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('pharmacy', cx + 11, cz - 11, Math.PI);
+      tryPushBuilding('building_apt', cx + 11, cz + 11, 0, { floors: 3, variant: 1 });
+      tryPushBuilding('corner_shop', cx - 11, cz + 11, 0, { variant: 0 });
+      push('van_white', cx + 1, cz - 15, Math.PI / 2);
+      push('fire_barrel', cx + 1, cz + 1, 0);
     } else if (blk.role === 'police') {
-      push('police_station', cx - 8, cz + 6, 0);
-      push('car_police', cx + 13, cz + 4, 0);
-      push('watchtower', cx + 10, cz + 10, 0);
-      push('house_2', cx - 9, cz - 9, Math.PI, { variant: 2 });
-      push('building_apt', cx + 9, cz - 9, Math.PI, { floors: 3, variant: 0 });
+      tryPushBuilding('police_station', cx - 10, cz + 10, 0);
+      tryPushBuilding('watchtower', cx + 12, cz + 12, 0);
+      tryPushBuilding('house_2', cx - 11, cz - 11, Math.PI, { variant: 2 });
+      tryPushBuilding('building_office', cx + 11, cz - 11, Math.PI, { floors: 3 });
+      push('car_police', cx + 2, cz + 15, 0);
+    } else if (blk.role === 'fire') {
+      tryPushBuilding('fire_station', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('building_apt', cx + 11, cz - 11, Math.PI, { floors: 3, variant: 0 });
+      tryPushBuilding('diner', cx - 11, cz + 11, 0);
+      tryPushBuilding('house_2', cx + 11, cz + 11, 0, { variant: 1 });
+      push('hydrant', cx + 2, cz - 18, 0);
+    } else if (blk.role === 'bank') {
+      tryPushBuilding('bank', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('building_office', cx + 11, cz - 11, Math.PI, { floors: 4 });
+      tryPushBuilding('skyscraper', cx + 11, cz + 11, 0, { floors: 5, variant: 0 });
+      tryPushBuilding('corner_shop', cx - 11, cz + 11, 0, { variant: 1 });
+      push('car_police', cx + 1, cz - 18, Math.PI / 2);
+    } else if (blk.role === 'pharmacy') {
+      tryPushBuilding('pharmacy', cx - 11, cz - 11, Math.PI);
+      tryPushBuilding('diner', cx + 11, cz - 11, Math.PI);
+      tryPushBuilding('building_apt', cx - 11, cz + 11, 0, { floors: 3, variant: 2 });
+      tryPushBuilding('house_2', cx + 11, cz + 11, 0, { variant: 0 });
+    } else if (blk.role === 'school') {
+      tryPushBuilding('school', cx - 9, cz - 9, Math.PI);
+      tryPushBuilding('house_1', cx + 12, cz - 11, Math.PI, { variant: 3 });
+      tryPushBuilding('house_2', cx + 11, cz + 11, 0, { variant: 1 });
+      tryPushBuilding('corner_shop', cx - 11, cz + 12, 0, { variant: 0 });
+      push('school_bus', cx + 12, cz + 1, 0);
+    } else if (blk.role === 'warehouse') {
+      tryPushBuilding('warehouse', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('warehouse', cx + 10, cz + 10, 0);
+      tryPushBuilding('construction_site', cx - 10, cz + 11, 0);
+      push('loot_crate', cx + 12, cz - 10, 0);
+      push('dumpster', cx + 12, cz - 14, Math.PI / 2);
+      push('fire_barrel', cx, cz, 0);
+    } else if (blk.role === 'diner') {
+      tryPushBuilding('diner', cx - 11, cz - 11, Math.PI);
+      tryPushBuilding('gas_station', cx + 10, cz - 10, Math.PI);
+      tryPushBuilding('motel', cx, cz + 11, 0);
+      push('car_yellow', cx - 13, cz + 13, Math.PI / 2);
+    } else if (blk.role === 'motel') {
+      tryPushBuilding('motel', cx - 9, cz - 11, Math.PI);
+      tryPushBuilding('diner', cx + 11, cz + 11, 0);
+      tryPushBuilding('house_1', cx - 11, cz + 11, 0, { variant: 2 });
+      tryPushBuilding('pharmacy', cx + 12, cz - 11, Math.PI);
     } else if (blk.role === 'market') {
-      push('supermarket', cx + 8, cz - 9, Math.PI);
-      push('building_office', cx - 9, cz - 9, -Math.PI / 2, { floors: 4 });
-      push('corner_shop', cx - 9, cz + 9, 0, { variant: 1 });
-      push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 2 });
-      push('loot_crate', cx + 1, cz + 1, 0);
+      tryPushBuilding('supermarket', cx + 10, cz - 10, Math.PI);
+      tryPushBuilding('building_office', cx - 11, cz - 11, -Math.PI / 2, { floors: 4 });
+      tryPushBuilding('corner_shop', cx - 11, cz + 11, 0, { variant: 1 });
+      tryPushBuilding('building_apt', cx + 11, cz + 11, 0, { floors: 3, variant: 2 });
+      push('loot_crate', cx, cz + 2, 0);
     } else if (blk.role === 'gas') {
-      push('gas_station', cx - 8, cz - 9, Math.PI);
-      push('car_red', cx + 10, cz - 9, Math.PI / 2);
-      push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 0 });
-      push('corner_shop', cx + 9, cz - 9, Math.PI, { variant: 0 });
+      tryPushBuilding('gas_station', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('warehouse', cx + 10, cz + 10, 0);
+      tryPushBuilding('diner', cx + 11, cz - 11, Math.PI);
+      tryPushBuilding('house_ruined', cx - 11, cz + 11, 0);
+      push('car_red', cx + 1, cz - 17, Math.PI / 2);
     } else if (blk.role === 'military') {
-      push('military_camp', cx - 7, cz + 8, 0);
-      push('watchtower', cx + 10, cz - 9, 0);
-      push('house_ruined', cx - 9, cz - 9, Math.PI);
-      push('fire_barrel', cx + 11, cz + 9, 0);
+      tryPushBuilding('military_camp', cx - 10, cz + 10, 0);
+      tryPushBuilding('watchtower', cx + 12, cz - 11, 0);
+      tryPushBuilding('house_ruined', cx - 11, cz - 11, Math.PI);
+      tryPushBuilding('warehouse', cx + 10, cz + 10, 0);
+      push('fire_barrel', cx + 2, cz, 0);
     } else if (blk.role === 'construction') {
-      push('construction_site', cx - 8, cz - 9, Math.PI);
-      push('metro_entrance', cx + 9, cz + 9, 0);
-      push('building_apt', cx - 9, cz + 9, 0, { floors: 3, variant: 1 });
-      push('dumpster', cx + 11, cz - 9, 0);
+      tryPushBuilding('construction_site', cx - 10, cz - 10, Math.PI);
+      tryPushBuilding('metro_entrance', cx + 12, cz + 12, 0);
+      tryPushBuilding('building_apt', cx - 11, cz + 11, 0, { floors: 3, variant: 1 });
+      tryPushBuilding('warehouse', cx + 10, cz - 10, Math.PI);
     } else if (blk.role === 'church') {
-      push('church', cx - 7, cz - 2, -Math.PI / 2);
-      push('house_2', cx + 9, cz - 9, Math.PI, { variant: 1 });
-      push('building_apt', cx + 9, cz + 9, 0, { floors: 3, variant: 3 });
-      push('tree_oak', cx + 12, cz + 1, 0);
+      tryPushBuilding('church', cx - 10, cz, -Math.PI / 2);
+      tryPushBuilding('house_2', cx + 11, cz - 11, Math.PI, { variant: 1 });
+      tryPushBuilding('building_apt', cx + 11, cz + 11, 0, { floors: 3, variant: 3 });
+      if (canPlaceTree(cx + 1, cz + 12, 3.2)) push('tree_oak', cx + 1, cz + 12, 0);
     } else if (blk.role === 'park') {
-      push('bench', cx, cz - 9, 0);
-      push('bench', cx, cz + 9, Math.PI);
-      push('bench', cx - 9, cz, Math.PI / 2);
+      push('bench', cx, cz - 10, 0);
+      push('bench', cx, cz + 10, Math.PI);
+      push('bench', cx - 10, cz, Math.PI / 2);
       push('planter', cx, cz, 0);
-      push('tree_oak', cx - 10, cz - 10, 0);
-      push('tree_pine', cx + 10, cz - 10, 0);
-      push('tree_oak', cx - 10, cz + 10, 0);
-      push('tree_pine', cx + 10, cz + 10, 0);
-      push('bush', cx - 5, cz + 5, 0);
-      push('bush', cx + 5, cz - 5, 0);
-      push('street_lamp', cx + 12, cz, -Math.PI / 2);
+      push('tree_oak', cx - 12, cz - 12, 0);
+      push('tree_pine', cx + 12, cz - 12, 0);
+      push('tree_oak', cx - 12, cz + 12, 0);
+      push('tree_pine', cx + 12, cz + 12, 0);
+      push('bush', cx - 6, cz + 6, 0);
+      push('bush', cx + 6, cz - 6, 0);
+      push('street_lamp', cx + 13, cz, -Math.PI / 2);
     } else if (blk.role === 'downtown') {
       slots.forEach((s, si) => {
-        const bType: MapItemType = si <= 1 ? 'skyscraper' : pick(['skyscraper', 'building_office', 'building_apt', 'corner_shop']);
-        push(bType, s.x, s.z, s.rot, {
-          floors: bType === 'skyscraper' ? 5 + Math.floor(Math.random() * 2) : 3 + Math.floor(Math.random() * 2),
-          variant: Math.floor(Math.random() * 5),
+        const bType: MapItemType =
+          si <= 1
+            ? 'skyscraper'
+            : pick(['skyscraper', 'building_office', 'building_apt', 'bank', 'corner_shop', 'pharmacy']);
+        tryPushBuilding(bType, s.x, s.z, s.rot, {
+          floors: bType === 'skyscraper' ? 5 + Math.floor(rng() * 2) : 3 + Math.floor(rng() * 2),
+          variant: Math.floor(rng() * 5),
         });
       });
     } else if (blk.role === 'ruins') {
-      slots.forEach((s) => {
-        const rType: MapItemType = pick(['house_ruined', 'skyscraper', 'watchtower', 'house_ruined']);
-        push(rType, s.x, s.z, s.rot, { floors: 5, variant: 1 });
+      const skipIdx = rng() > 0.45 ? Math.floor(rng() * 4) : -1;
+      slots.forEach((s, si) => {
+        if (si === skipIdx) return;
+        const rType: MapItemType = pick(['house_ruined', 'skyscraper', 'watchtower', 'warehouse', 'house_ruined']);
+        tryPushBuilding(rType, s.x, s.z, s.rot, { floors: 5, variant: 1 });
       });
       push('fire_barrel', cx, cz, 0);
-      push('tree_dead', cx + 4, cz - 4, 0);
+      if (skipIdx >= 0 && canPlaceTree(slots[skipIdx].x, slots[skipIdx].z, 3.2)) {
+        push('tree_dead', slots[skipIdx].x, slots[skipIdx].z, 0);
+      }
     } else {
-      slots.forEach((s) => {
-        const hType: MapItemType = pick(['house_1', 'house_2', 'house_ruined', 'corner_shop', 'building_apt']);
-        push(hType, s.x, s.z, s.rot, { floors: 3, variant: Math.floor(Math.random() * 5) });
+      const yardIdx = rng() > 0.55 ? Math.floor(rng() * 4) : -1;
+      slots.forEach((s, si) => {
+        if (si === yardIdx) return;
+        const hType: MapItemType = pick([
+          'house_1',
+          'house_2',
+          'house_ruined',
+          'corner_shop',
+          'building_apt',
+          'pharmacy',
+          'diner',
+          'motel',
+        ]);
+        tryPushBuilding(hType, s.x, s.z, s.rot, { floors: 3, variant: Math.floor(rng() * 5) });
       });
-      push(pick(['tree_oak', 'tree_pine']), cx, cz, 0);
+      if (yardIdx >= 0 && canPlaceTree(slots[yardIdx].x, slots[yardIdx].z, 3.4)) {
+        push(pick(['tree_oak', 'tree_pine']), slots[yardIdx].x, slots[yardIdx].z, 0);
+        push('bench', slots[yardIdx].x + 3.8, slots[yardIdx].z, Math.PI / 2);
+      }
     }
   });
 
-  // Outer Perimeter Belt Sidewalks at ±245
+  // Ensure at least two aligned N-S metro entrances exist for subterranean subway tunnel
+  if (items.filter((i) => i.type === 'metro_entrance').length < 2) {
+    tryPushBuilding('metro_entrance', -30, -30, 0);
+    tryPushBuilding('metro_entrance', -30, 26, Math.PI);
+  }
+
+  // Outer Perimeter Belt Sidewalks at ±338
   blockRanges.forEach(([xMin, xMax]) => {
-    push('sidewalk_rect', (xMin + xMax) / 2, -245, 0, { w: xMax - xMin, d: 16, variant: 0 });
-    push('sidewalk_rect', (xMin + xMax) / 2, 245, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, -338, 0, { w: xMax - xMin, d: 16, variant: 0 });
+    push('sidewalk_rect', (xMin + xMax) / 2, 338, 0, { w: xMax - xMin, d: 16, variant: 0 });
   });
   blockRanges.forEach(([zMin, zMax]) => {
-    push('sidewalk_rect', -245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
-    push('sidewalk_rect', 245, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', -338, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
+    push('sidewalk_rect', 338, (zMin + zMax) / 2, 0, { w: 16, d: zMax - zMin, variant: 0 });
   });
 
-  // 4. Abandoned Vehicles, Wrecks, Heli Crash, Bus Stops & Sandbag Barricades
-  const heliSpot = pick([[-48, -72], [48, 72], [-72, 48], [96, -96], [187, -96]]);
+  // 4. Abandoned Vehicles, Wrecks, Heli Crash, Bus Stops & Sandbag Barricades (along real road centerlines)
+  const heliSpot = pick([[-55, -82], [55, 82], [-109, 82], [109, -136], [217, -136]]);
   push('crashed_heli', heliSpot[0], heliSpot[1], rand(-0.7, 0.7));
 
   [
-    [0, 26, 0.2],
-    [48, -16, Math.PI / 2 - 0.15],
-    [-26, -48, 0.15],
-    [96, 24, 0.1],
-    [-187, 36, -0.2],
-    [187, -36, 0.18],
+    [0, 32, 0.2],
+    [55, -24, Math.PI / 2 - 0.15],
+    [-32, -55, 0.15],
+    [109, 28, 0.1],
+    [-217, 36, -0.2],
+    [217, -36, 0.18],
   ].forEach(([wx, wz, wr]) => push('wreck_pile', wx, wz, wr));
 
   [
-    [8.2, -26, -Math.PI / 2],
-    [-8.2, 26, Math.PI / 2],
-    [26, 8.2, Math.PI],
-    [-26, -8.2, 0],
+    [8.2, -32, -Math.PI / 2],
+    [-8.2, 32, Math.PI / 2],
+    [32, 8.2, Math.PI],
+    [-32, -8.2, 0],
   ].forEach(([bx, bz, br]) => push('bus_stop', bx, bz, br));
 
   [
@@ -1295,89 +1490,159 @@ export function generateRandomCityItems(): PlacedMapItem[] {
   ].forEach(([nx, nz, nr]) => push('newsstand', nx, nz, nr));
 
   [
-    [-3.5, 40, 0],
-    [3.5, 40, 0],
-    [40, -3.5, Math.PI / 2],
-    [-40, 3.5, Math.PI / 2],
+    [-3.5, 48, 0],
+    [3.5, 48, 0],
+    [48, -3.5, Math.PI / 2],
+    [-48, 3.5, Math.PI / 2],
   ].forEach(([sx, sz, sr]) => push('sandbag_wall', sx, sz, sr));
 
+  const roadCenters = [-271, -217, -163, -109, -55, 0, 55, 109, 163, 217, 271];
+  const vehicleAlong = [-298, -244, -190, -136, -82, -32, 32, 82, 136, 190, 244, 298];
   const vehiclePool: MapItemType[] = ['car_red', 'car_yellow', 'car_blue', 'car_silver', 'car_police', 'van_white', 'school_bus'];
-  for (let i = 0; i < 40; i++) {
-    const onNS = Math.random() > 0.5;
-    const roadCenter = pick([-187, -141.5, -96, -48, 0, 48, 96, 141.5, 187]);
-    const posAlong = pick([-210, -165, -120, -84, -62, -34, -22, 20, 34, 62, 74, 120, 165, 210]);
-    const laneOffset = rand(-3.5, 3.5);
-    const vx = onNS ? roadCenter + laneOffset : posAlong;
-    const vz = onNS ? posAlong : roadCenter + laneOffset;
-    if (Math.hypot(vx, vz) < 16) continue;
+  for (let i = 0; i < 60; i++) {
+    const onNS = rng() > 0.5;
+    const rc = pick(roadCenters);
+    const al = pick(vehicleAlong);
+    const laneOffset = rand(-2.8, 2.8);
+    const vx = onNS ? rc + laneOffset : al;
+    const vz = onNS ? al : rc + laneOffset;
+    if (Math.hypot(vx, vz) < 18) continue;
+    // Skip overpass pier footprint if on overpass axis
+    if (Math.abs((ovAxisNS ? vx : vz) - ovCoord) < 4.5 && Math.abs(ovAxisNS ? vz : vx) < 148) continue;
     const vType = pick(vehiclePool);
-    const vRot = (onNS ? 0 : Math.PI / 2) + rand(-0.22, 0.22) + (Math.random() > 0.5 ? Math.PI : 0);
+    const vRot = (onNS ? 0 : Math.PI / 2) + rand(-0.22, 0.22) + (rng() > 0.5 ? Math.PI : 0);
     push(vType, Math.round(vx * 2) / 2, Math.round(vz * 2) / 2, vRot);
   }
 
-  for (let i = 0; i < 16; i++) {
-    const onNS = Math.random() > 0.5;
-    const rc = pick([-187, -96, -48, 0, 48, 96, 187]);
-    const al = pick([-164, -84, -36, -28, 28, 36, 84, 164]);
-    push('barrier', onNS ? rc + rand(-2.5, 2.5) : al, onNS ? al : rc + rand(-2.5, 2.5), onNS ? 0 : Math.PI / 2);
+  for (let i = 0; i < 22; i++) {
+    const onNS = rng() > 0.5;
+    const rc = pick([-217, -163, -109, -55, 0, 55, 109, 163, 217]);
+    const al = pick([-244, -190, -136, -82, -34, 34, 82, 136, 190, 244]);
+    push('barrier', onNS ? rc + rand(-2.4, 2.4) : al, onNS ? al : rc + rand(-2.4, 2.4), onNS ? 0 : Math.PI / 2);
   }
 
-  // 5. Outer Expanded Redwood Forest, Ranger Watchtowers & Manholes
+  // 5. Expanded Redwood Forest (±346..±770), Ranger Watchtowers, Cabins, Quarantines & Manholes
   [
-    [2.5, -24],
-    [-2.5, 24],
-    [24, 2.5],
-    [-24, -2.5],
+    [2.5, -28],
+    [-2.5, 28],
+    [28, 2.5],
+    [-28, -2.5],
   ].forEach(([mx, mz]) => push('manhole', mx, mz, 0));
 
-  // Outskirts highway approaches, military checkpoints, quarantine zone & forest cabins
-  push('asphalt_rect', 0, -267, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', 0, 267, 0, { w: 12, d: 28, variant: 1 });
-  push('asphalt_rect', -267, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('asphalt_rect', 267, 0, 0, { w: 28, d: 12, variant: 2 });
-  push('military_checkpoint', 0, -265, 0);
-  push('military_checkpoint', 0, 265, Math.PI);
-  push('military_checkpoint', -265, 0, Math.PI / 2);
-  push('military_checkpoint', 265, 0, -Math.PI / 2);
-  push('quarantine_zone', 286, -96, -Math.PI / 2);
+  // Outskirts highway approaches & military checkpoints (aligned with terrain.ts 352..394)
+  pushRoadRect(-6, 6, -390, -346, 1);
+  pushRoadRect(-6, 6, 346, 390, 1);
+  pushRoadRect(-390, -346, -6, 6, 2);
+  pushRoadRect(346, 390, -6, 6, 2);
+  push('military_checkpoint', 0, -365, 0);
+  push('military_checkpoint', 0, 365, Math.PI);
+  push('military_checkpoint', -365, 0, Math.PI / 2);
+  push('military_checkpoint', 365, 0, -Math.PI / 2);
+  buildingRects.push(
+    { minX: -12, maxX: 12, minZ: -376, maxZ: -354 },
+    { minX: -12, maxX: 12, minZ: 354, maxZ: 376 },
+    { minX: -376, maxX: -354, minZ: -12, maxZ: 12 },
+    { minX: 354, maxX: 376, minZ: -12, maxZ: 12 }
+  );
+
+  // Register main forest trail exclusion corridors (matching buildForestCreekAndTrails)
+  const northBridgeZ0 = getNorthCreekZ(-310);
+  const northBridgeZ1 = getNorthCreekZ(0);
+  const northBridgeZ2 = getNorthCreekZ(310);
+  const eastBridgeX0 = getEastCreekX(-260);
+  const eastBridgeX1 = getEastCreekX(0);
+  const westBridgeX = getWestCreekX(0);
   [
-    [-312, -210, 0.3],
-    [-308, 224, 2.7],
-    [304, -218, -0.4],
-    [294, 212, -2.6],
-    [-148, -310, 0.15],
-  ].forEach(([cx, cz, rot]) => {
-    push('cabin_forest', cx, cz, rot);
-    push('campfire', cx + (cx < 0 ? 7 : -7), cz, 0);
+    { x0: 0, z0: -380, x1: 0, z1: -660, r: 5.5 },
+    { x0: -310, z0: -350, x1: -440, z1: -640, r: 5.2 },
+    { x0: -310, z0: northBridgeZ0, x1: -310, z1: -350, r: 5.2 },
+    { x0: 310, z0: -350, x1: 350, z1: -650, r: 5.2 },
+    { x0: 310, z0: northBridgeZ2, x1: 310, z1: -350, r: 5.2 },
+    { x0: 380, z0: 0, x1: 660, z1: 40, r: 5.5 },
+    { x0: 410, z0: -130, x1: eastBridgeX0 + 80, z1: -280, r: 5.2 },
+    { x0: -380, z0: 0, x1: -660, z1: 210, r: 5.5 },
+    { x0: 0, z0: 380, x1: 0, z1: 650, r: 5.5 },
+    { x0: -290, z0: 355, x1: -440, z1: 620, r: 5.2 },
+    { x0: 290, z0: 355, x1: 430, z1: 615, r: 5.2 },
+    { x0: 0, z0: northBridgeZ1, x1: 0, z1: -380, r: 5.5 },
+    { x0: eastBridgeX1, z0: 0, x1: 380, z1: 0, r: 5.5 },
+    { x0: westBridgeX, z0: 0, x1: -380, z1: 0, r: 5.5 },
+  ].forEach((seg) => trailSegments.push(seg));
+
+  const qSpot = pick([
+    { x: 405, z: -135, rot: -Math.PI / 2 },
+    { x: -405, z: 135, rot: Math.PI / 2 },
+    { x: 405, z: 135, rot: -Math.PI / 2 },
+    { x: -135, z: 405, rot: Math.PI },
+  ]);
+  push('quarantine_zone', qSpot.x, qSpot.z, qSpot.rot);
+  buildingRects.push(computeOrientedRect('quarantine_zone', qSpot.x, qSpot.z, qSpot.rot, 22, 20));
+
+  const cabinCandidates: Array<[number, number, number]> = [
+    [-428, -320, 0],
+    [-420, 340, Math.PI],
+    [418, -325, 0],
+    [408, 330, Math.PI],
+    [-210, -420, 0],
+    [220, 435, Math.PI],
+    [-640, -180, Math.PI / 2],
+    [650, 220, -Math.PI / 2],
+  ];
+  cabinCandidates.forEach(([bx, bz, rot]) => {
+    const cx = Math.round(bx + rand(-14, 14));
+    const cz = Math.round(bz + rand(-14, 14));
+    if (isNearForestCreek(cx, cz, 16) || Math.hypot(cx - qSpot.x, cz - qSpot.z) < 30) return;
+    if (!tryPushBuilding('cabin_forest', cx, cz, rot, undefined, 4.5)) return;
+    const cfX = cx + (cx < 0 ? 7.5 : -7.5);
+    push('campfire', cfX, cz, 0);
+    buildingRects.push({ minX: cfX - 2.5, maxX: cfX + 2.5, minZ: cz - 2.5, maxZ: cz + 2.5 });
   });
-  [
-    [-298, -424, 0.35],
-    [242, -432, -0.45],
-    [428, -98, -Math.PI / 2],
-    [-432, 146, Math.PI / 2 + 0.25],
-    [268, 344, -2.4],
-  ].forEach(([rx, rz, rot]) => {
-    push('ranger_post', rx, rz, rot);
-    push('campfire', rx + (rx < 0 ? 6.5 : -6.5), rz + 4.5, 0);
+
+  // Always use cardinal rotations for ranger_post so staircase/platform AABBs stay razor-sharp
+  const rangerCandidates: Array<[number, number, number]> = [
+    [-395, -620, 0],
+    [340, -630, 0],
+    [635, -140, -Math.PI / 2],
+    [-635, 200, Math.PI / 2],
+    [360, 520, Math.PI],
+    [-340, 540, Math.PI],
+  ];
+  rangerCandidates.forEach(([bx, bz, rot]) => {
+    const rx = Math.round(bx + rand(-16, 16));
+    const rz = Math.round(bz + rand(-16, 16));
+    if (isNearForestCreek(rx, rz, 16)) return;
+    if (!tryPushBuilding('ranger_post', rx, rz, rot, undefined, 5.0)) return;
+    const cfX = rx + (rx < 0 ? 7.2 : -7.2);
+    const cfZ = rz + 5.2;
+    push('campfire', cfX, cfZ, 0);
+    buildingRects.push({ minX: cfX - 2.5, maxX: cfX + 2.5, minZ: cfZ - 2.5, maxZ: cfZ + 2.5 });
   });
 
   [
-    [-124, -320, 0.5],
-    [320, -112, -1.4],
-    [-324, 120, 0.9],
-    [156, 344, -0.7],
-  ].forEach(([cx, cz, crot]) => push('campsite_forest', cx, cz, crot));
+    [-190, -430, 0.4],
+    [430, -170, -1.2],
+    [-430, 180, 0.8],
+    [230, 480, -0.6],
+    [-580, -340, 0.3],
+    [590, 380, -0.9],
+  ].forEach(([bx, bz, crot]) => {
+    const cx = Math.round(bx + rand(-14, 14));
+    const cz = Math.round(bz + rand(-14, 14));
+    if (isNearForestCreek(cx, cz, 14) || Math.hypot(cx - qSpot.x, cz - qSpot.z) < 26) return;
+    tryPushBuilding('campsite_forest', cx, cz, crot, undefined, 4.0);
+  });
 
-  for (let gx = -480; gx <= 480; gx += 15) {
-    for (let gz = -480; gz <= 480; gz += 15) {
-      if (Math.abs(gx) < 262 && Math.abs(gz) < 262) continue;
-      if (Math.abs(gx) < 15 && Math.abs(gz) < 292) continue;
-      if (Math.abs(gz) < 15 && Math.abs(gx) < 292) continue;
-      const tx = Math.round(gx + rand(-5, 5));
-      const tz = Math.round(gz + rand(-5, 5));
-      if (Math.abs(tx) > 486 || Math.abs(tz) > 486) continue;
-      if (isNearForestCreek(tx, tz, 10.5)) continue;
-      if (Math.hypot(tx - 286, tz + 96) < 20) continue;
+  // Forest Redwood Trees & Natural Ground Clutter (±355..±756) — strictly clear of buildings, roads, creeks & trails
+  for (let gx = -750; gx <= 750; gx += 17) {
+    for (let gz = -750; gz <= 750; gz += 17) {
+      if (Math.abs(gx) < CITY_HALF_SIZE + 8 && Math.abs(gz) < CITY_HALF_SIZE + 8) continue;
+      if (Math.abs(gx) < 16 && Math.abs(gz) < 402) continue;
+      if (Math.abs(gz) < 16 && Math.abs(gx) < 402) continue;
+      const tx = Math.round(gx + rand(-5.5, 5.5));
+      const tz = Math.round(gz + rand(-5.5, 5.5));
+      if (Math.abs(tx) > 756 || Math.abs(tz) > 756) continue;
+      if (Math.abs(tx) < CITY_HALF_SIZE + 6 && Math.abs(tz) < CITY_HALF_SIZE + 6) continue;
+      if (!canPlaceTree(tx, tz, 3.8)) continue;
       const kind = pick<MapItemType>([
         'tree_sequoia',
         'tree_sequoia',
@@ -1394,8 +1659,10 @@ export function generateRandomCityItems(): PlacedMapItem[] {
   }
 
   push('campfire', -18, 22, 0);
-  for (let i = 0; i < 12; i++) {
-    push('explosive_barrel', pick([-4.5, 14, -46, 46, -94, 94, -185, 185]), pick([-164, -62, -32, 32, 62, 164]), 0);
+  for (let i = 0; i < 18; i++) {
+    const ex = pick([-4.5, 14, -53, 53, -107, 107, -161, 161, -215, 215, -269, 269]);
+    const ez = pick([-244, -190, -136, -82, -32, 32, 82, 136, 190, 244]);
+    push('explosive_barrel', ex, ez, 0);
   }
 
   return items;
@@ -1407,7 +1674,7 @@ export function buildPostApocalypticWorld(
   isSoftwareGl: boolean,
   mapItems?: PlacedMapItem[]
 ): WorldBuildResult {
-  const items = mapItems ?? getDefaultCityItems();
+  const items = mapItems ?? generateProceduralCityItems(104729);
   const worldGroup = new THREE.Group();
   scene.add(worldGroup);
 
@@ -1559,7 +1826,7 @@ export function buildPostApocalypticWorld(
     let chunkKey = '0,0';
     if (geo.boundingBox) {
       geo.boundingBox.getCenter(_chunkCenter);
-      if (Math.abs(_chunkCenter.x) > 515 || Math.abs(_chunkCenter.z) > 515) {
+      if (Math.abs(_chunkCenter.x) > MAP_HALF_SIZE - 26 || Math.abs(_chunkCenter.z) > MAP_HALF_SIZE - 26) {
         chunkKey = 'sky';
       } else {
         const cx = Math.max(-CHUNK_GRID_HALF, Math.min(CHUNK_GRID_HALF, Math.round(_chunkCenter.x / TERRAIN_CHUNK_SIZE)));
@@ -1647,7 +1914,7 @@ export function buildPostApocalypticWorld(
   }
 
   type InstanceChunkBucket = { cx: number; cz: number; matrices: THREE.Matrix4[]; colors: THREE.Color[] };
-  const FOLIAGE_CHUNK_SIZE = 96;
+  const FOLIAGE_CHUNK_SIZE = 48;
   const weedBuckets = new Map<string, InstanceChunkBucket>();
   const tallGrassBuckets = new Map<string, InstanceChunkBucket>();
   const fernBuckets = new Map<string, InstanceChunkBucket>();
@@ -1710,6 +1977,9 @@ export function buildPostApocalypticWorld(
       mesh.rotation.set(rotX, rotY, rotZ);
       mesh.castShadow = castShadow && !isSoftwareGl;
       mesh.receiveShadow = true;
+      mesh.userData.chunkPos = { x, z };
+      mesh.userData.chunkRadius = Math.max(w, h, d) + 6;
+      mesh.userData.originallyCastsShadow = castShadow;
       worldGroup.add(mesh);
       return;
     }
@@ -1835,7 +2105,13 @@ export function buildPostApocalypticWorld(
       const brokenAngle = rotY + (seed < 0.18 ? 0.92 : -0.82);
       pivot.rotation.y = brokenAngle;
       pivot.rotation.z = 0.14;
-      worldGroup.add(pivot);
+      pivot.updateMatrix();
+      leafGeo.translate(width / 2, height / 2, 0);
+      leafGeo.applyMatrix4(pivot.matrix);
+      pushGeo(leafGeo, mat, true);
+      knobGeo.translate(width - 0.24, height * 0.45, 0);
+      knobGeo.applyMatrix4(pivot.matrix);
+      pushGeo(knobGeo, requiredKey ? Materials.redMetal : Materials.silverCar, false);
       return;
     }
 
@@ -2055,6 +2331,9 @@ export function buildPostApocalypticWorld(
         o.receiveShadow = true;
       }
     });
+    mesh.userData.chunkPos = { x, z };
+    mesh.userData.chunkRadius = 4;
+    mesh.userData.originallyCastsShadow = true;
     worldGroup.add(mesh);
     const collider: AABB = {
       minX: x - 0.48,
@@ -2168,7 +2447,7 @@ export function buildPostApocalypticWorld(
     });
   }
 
-  function addWeedCluster(cx: number, cz: number, count = 10, radius = 2.0, baseY?: number): void {
+  function addWeedCluster(cx: number, cz: number, count = 6, radius = 2.0, baseY?: number): void {
     const palette = [0x86ad4c, 0x739c3d, 0x99bd57, 0x8ea644, 0xa8c456];
     for (let i = 0; i < count; i++) {
       const ang = (i * 1.9 + cx * 0.3 + cz * 0.17) % (Math.PI * 2);
@@ -2460,15 +2739,15 @@ export function buildPostApocalypticWorld(
     totalHeight = 3.8
   ): void {
     const loc = createLocal(cx, cz, rotY);
-    // Dense sub-steps (stepHeight <= 0.25m) reaching exact landing end with flush top tread
-    const smoothSteps = Math.max(steps, Math.ceil(totalHeight / 0.25));
+    // Dense sub-steps (stepHeight <= 0.21m) reaching exact landing end with flush top tread
+    const smoothSteps = Math.max(steps, Math.ceil(totalHeight / 0.21));
     const stepH = totalHeight / smoothSteps;
     const totalRunX = dirX * steps * 0.66;
     const totalRunZ = dirZ * steps * 0.66;
     const denom = Math.max(1, smoothSteps - 1);
     const stepRunX = totalRunX / denom;
     const stepRunZ = totalRunZ / denom;
-    const treadDepth = Math.max(0.52, Math.hypot(stepRunX, stepRunZ) + 0.18);
+    const treadDepth = Math.max(0.58, Math.hypot(stepRunX, stepRunZ) + 0.24);
     const railMat = mat === Materials.metal ? Materials.silverCar : Materials.darkWood;
 
     for (let i = 0; i < smoothSteps; i++) {
@@ -2513,6 +2792,8 @@ export function buildPostApocalypticWorld(
     addBlock(x, yBase + 0.55, z, 0.75, 1.1, 0.75, Materials.rust, true, true);
     const flame = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), Materials.emberGlow);
     flame.position.set(x, yBase + 1.28, z);
+    flame.userData.chunkPos = { x, z };
+    flame.userData.chunkRadius = 4;
     worldGroup.add(flame);
     lightAnchors.push({
       pos: new THREE.Vector3(x, yBase + 1.65, z),
@@ -2716,21 +2997,21 @@ export function buildPostApocalypticWorld(
         const [cx1, cz1] = loc.toWorld(-3.5, 3.2);
         addMilitaryCotAndRadio(cx1, yBase, cz1, rotY);
       } else if (f < 3) {
-        loc.p(-3.8, yBase + 0.45, -3.4, 1.3, 0.9, 1.3, Materials.crate, true, true);
-        loc.p(-1.8, yBase + 0.45, 3.6, 1.2, 0.9, 1.4, Materials.crate, true, true);
+        loc.p(-0.2, yBase + 0.45, -3.2, 1.3, 0.9, 1.3, Materials.crate, true, true);
+        loc.p(0.2, yBase + 0.45, 3.2, 1.2, 0.9, 1.4, Materials.crate, true, true);
       }
 
       if (f < 3) {
         if (f % 2 === 0) {
-          loc.p(-1.58, nextY - 0.15, 0, 9.84, 0.3, 12.24, Materials.grimeConcrete, true, true);
-          loc.p(4.68, nextY - 0.15, 4.46, 2.92, 0.3, 3.32, Materials.grimeConcrete, true, true);
-          loc.p(4.68, nextY - 0.15, -4.36, 2.92, 0.3, 3.52, Materials.grimeConcrete, true, true);
-          buildStaircaseRotated(cx, cz, rotY, 4.6, yBase, -2.4, 8, 0, 0.98, 2.0, Materials.darkWood, floorH);
+          loc.p(-1.75, nextY - 0.15, 0, 8.70, 0.3, 12.2, Materials.grimeConcrete, true, true);
+          loc.p(4.35, nextY - 0.15, 4.2, 3.5, 0.3, 3.8, Materials.grimeConcrete, true, true);
+          loc.p(4.35, nextY - 0.15, -4.5, 3.5, 0.3, 3.2, Materials.grimeConcrete, true, true);
+          buildStaircaseRotated(cx, cz, rotY, 4.4, yBase, -2.35, 7, 0, 1.0, 1.9, Materials.darkWood, floorH);
         } else {
-          loc.p(1.58, nextY - 0.15, 0, 9.84, 0.3, 12.24, Materials.grimeConcrete, true, true);
-          loc.p(-4.68, nextY - 0.15, -4.46, 2.92, 0.3, 3.32, Materials.grimeConcrete, true, true);
-          loc.p(-4.68, nextY - 0.15, 4.36, 2.92, 0.3, 3.52, Materials.grimeConcrete, true, true);
-          buildStaircaseRotated(cx, cz, rotY, -4.6, yBase, 2.4, 8, 0, -0.98, 2.0, Materials.darkWood, floorH);
+          loc.p(1.75, nextY - 0.15, 0, 8.70, 0.3, 12.2, Materials.grimeConcrete, true, true);
+          loc.p(-4.35, nextY - 0.15, -4.2, 3.5, 0.3, 3.8, Materials.grimeConcrete, true, true);
+          loc.p(-4.35, nextY - 0.15, 4.5, 3.5, 0.3, 3.2, Materials.grimeConcrete, true, true);
+          buildStaircaseRotated(cx, cz, rotY, -4.4, yBase, 2.35, 7, 0, -1.0, 1.9, Materials.darkWood, floorH);
         }
       }
     }
@@ -2850,7 +3131,7 @@ export function buildPostApocalypticWorld(
       const partH = floorH - 0.3;
       loc.p(-3.75, yBase + partH / 2, 0, 4.9, partH, 0.45, Materials.stuccoBeige, true, false);
       loc.p(0, yBase + 3.05, 0, 2.6, 0.9, 0.45, Materials.stuccoBeige, true, false);
-      loc.p(2.1, yBase + partH / 2, 0, 1.6, partH, 0.45, Materials.stuccoBeige, true, false);
+      loc.p(1.85, yBase + partH / 2, 0, 1.3, partH, 0.45, Materials.stuccoBeige, true, false);
 
       if (isOffice) {
         const [ox1, oz1] = loc.toWorld(-4.2, -3.4);
@@ -2885,10 +3166,10 @@ export function buildPostApocalypticWorld(
       }
 
       const slabY = nextY - 0.15;
-      loc.p(-1.5, slabY, 0, 9.36, 0.3, d - 1.66, floorMat, true, true);
-      loc.p(4.68, slabY, -3.9, 2.98, 0.3, 2.52, floorMat, true, true);
-      loc.p(4.68, slabY, 4.0, 2.98, 0.3, 2.32, floorMat, true, true);
-      buildStaircaseRotated(cx, cz, rotY, 4.6, yBase, -2.35, 8, 0, 1.0, 2.1, Materials.wood, floorH);
+      loc.p(-1.775, slabY, 0, 8.85, 0.3, d - 1.66, floorMat, true, true);
+      loc.p(4.45, slabY, -4.1, 3.55, 0.3, 2.2, floorMat, true, true);
+      loc.p(4.45, slabY, 3.75, 3.55, 0.3, 2.9, floorMat, true, true);
+      buildStaircaseRotated(cx, cz, rotY, 4.45, yBase, -2.35, 7, 0, 1.0, 1.9, Materials.wood, floorH);
     }
 
     const roofY = 0.29 + floors * floorH;
@@ -3050,7 +3331,7 @@ export function buildPostApocalypticWorld(
           const [wx, wz] = loc.toWorld(halfW - 1.8, 1.5);
           addWardrobe(wx, yBase, wz, rotY - Math.PI / 2);
         } else {
-          const [sx, sz] = loc.toWorld(1.2, -3.4);
+          const [sx, sz] = loc.toWorld(0.6, -3.4);
           addDetailedSofa(sx, yBase, sz, rotY);
           const [ctx, ctz] = loc.toWorld(0.4, 0.8);
           addCoffeeTableAndRug(ctx, yBase, ctz, rotY);
@@ -3061,10 +3342,10 @@ export function buildPostApocalypticWorld(
 
       if (twoStory && f === 0) {
         const slabY = yBase + wallH - 0.15;
-        loc.p(-0.98, slabY, 0, 5.96, 0.3, depth - 2.08, Materials.parquetFloor, true, true);
-        loc.p(3.0, slabY, -(halfD - 2.0), 1.96, 0.3, 1.9, Materials.parquetFloor, true, true);
-        loc.p(3.0, slabY, halfD - 1.9, 1.96, 0.3, 1.7, Materials.parquetFloor, true, true);
-        buildStaircaseRotated(cx, cz, rotY, 3.1, yBase, -1.7, 7, 0, 0.86, 1.6, Materials.wood, wallH);
+        loc.p(-1.35, slabY, 0, 5.30, 0.3, depth - 2.08, Materials.parquetFloor, true, true);
+        loc.p(2.65, slabY, -(halfD - 1.8), 2.68, 0.3, 1.5, Materials.parquetFloor, true, true);
+        loc.p(2.65, slabY, halfD - 2.05, 2.68, 0.3, 2.1, Materials.parquetFloor, true, true);
+        buildStaircaseRotated(cx, cz, rotY, 2.65, yBase, -1.75, 6, 0, 0.95, 1.6, Materials.wood, wallH);
       } else if (twoStory && f === 1) {
         const [bx, bz] = loc.toWorld(-halfW + 2.0, -halfD + 2.2);
         addDetailedBed(bx, yBase, bz, rotY);
@@ -3205,15 +3486,15 @@ export function buildPostApocalypticWorld(
       addMedicalGurney(bx2, 0.28, bz2, rotY);
       const [bx3, bz3] = loc.toWorld(-4.6, 2.2);
       addMedicalGurney(bx3, 0.28, bz3, rotY + Math.PI / 2);
-      // Locked Pharmacy Room (right back, clear of staircase at x=5.0)
-      loc.p(0.2, 2.2, -3.3, 0.4, 4.0, 3.6, Materials.whiteConcrete, true, true);
-      loc.p(3.2, 2.2, -3.3, 0.4, 4.0, 3.6, Materials.whiteConcrete, true, true);
-      loc.p(0.65, 2.2, -1.6, 0.7, 4.0, 0.4, Materials.whiteConcrete, true, true);
-      loc.p(2.75, 2.2, -1.6, 0.7, 4.0, 0.4, Materials.whiteConcrete, true, true);
-      loc.p(1.7, 3.6, -1.6, 1.8, 1.2, 0.4, Materials.redMetal, true, true);
-      addInteractiveDoor(cx, cz, rotY, 1.7, 0.28, -1.6, 1.6, 2.7, 0.24, Materials.steelSafe, 'Farmácia Trancada', 'hospital');
-      loc.decal(1.7, 2.3, -1.36, 1.6, 0.78, Materials.graffitiArmory, 0);
-      addInteractiveSafe(cx, cz, rotY, 1.7, 0.28, -4.1, ['medkit', 'grenade', 'medkit']);
+      // Locked Pharmacy Room (right back, clear of staircase corridor at x>=3.1)
+      loc.p(-0.1, 2.2, -3.3, 0.4, 4.0, 3.6, Materials.whiteConcrete, true, true);
+      loc.p(2.9, 2.2, -3.3, 0.4, 4.0, 3.6, Materials.whiteConcrete, true, true);
+      loc.p(0.35, 2.2, -1.6, 0.7, 4.0, 0.4, Materials.whiteConcrete, true, true);
+      loc.p(2.45, 2.2, -1.6, 0.7, 4.0, 0.4, Materials.whiteConcrete, true, true);
+      loc.p(1.4, 3.6, -1.6, 1.8, 1.2, 0.4, Materials.redMetal, true, true);
+      addInteractiveDoor(cx, cz, rotY, 1.4, 0.28, -1.6, 1.6, 2.7, 0.24, Materials.steelSafe, 'Farmácia Trancada', 'hospital');
+      loc.decal(1.4, 2.3, -1.36, 1.6, 0.78, Materials.graffitiArmory, 0);
+      addInteractiveSafe(cx, cz, rotY, 1.4, 0.28, -4.1, ['medkit', 'grenade', 'medkit']);
 
       const [ox, oz] = loc.toWorld(-0.4, 2.2);
       addDetailedOfficeDesk(ox, 0.28, oz, rotY + Math.PI);
@@ -3266,10 +3547,10 @@ export function buildPostApocalypticWorld(
       );
     }
 
-    loc.p(-1.6, 4.52, 0, 10.8, 0.4, d, Materials.slateRoof, true, true);
-    loc.p(5.4, 4.52, -4.3, 3.2, 0.4, 3.4, Materials.slateRoof, true, true);
-    loc.p(5.4, 4.52, 3.8, 3.2, 0.4, 4.4, Materials.slateRoof, true, true);
-    buildStaircaseRotated(cx, cz, rotY, 5.0, 0.28, -2.4, 7, 0, 0.86, 1.8, Materials.metal, 4.44);
+    loc.p(-2.05, 4.52, 0, 9.90, 0.4, d, Materials.slateRoof, true, true);
+    loc.p(4.95, 4.52, -4.45, 4.1, 0.4, 3.1, Materials.slateRoof, true, true);
+    loc.p(4.95, 4.52, 4.10, 4.1, 0.4, 3.8, Materials.slateRoof, true, true);
+    buildStaircaseRotated(cx, cz, rotY, 4.65, 0.28, -2.35, 7, 0, 1.0, 1.8, Materials.metal, 4.44);
     const [dx, dz] = loc.toWorld(-w / 2 - 1.3, 0);
     addDumpster(dx, dz, rotY + Math.PI / 2);
   }
@@ -3334,8 +3615,9 @@ export function buildPostApocalypticWorld(
     [[-2.0, -2.0], [2.0, -2.0], [-2.0, 2.0], [2.0, 2.0]].forEach(([ox, oz]) => {
       loc.p(ox, h + 1.6, oz, 0.35, 2.8, 0.35, Materials.darkWood, false, true);
     });
-    loc.p(-3.26, h, -1.9, 1.72, 0.35, 1.8, Materials.wood, true, true);
-    buildStaircaseRotated(cx, cz, rotY, -3.26, 0, 3.8, 10, 0, -0.72, 1.5, Materials.wood, h + 0.175);
+    loc.p(-3.25, h, 0.0, 1.8, 0.35, 2.4, Materials.wood, true, true);
+    loc.p(-2.30, h, 0.0, 0.8, 0.35, 2.4, Materials.wood, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -3.25, 0, 4.4, 10, 0, -0.72, 1.5, Materials.wood, h + 0.175);
     addKeyPickup(cx - 0.8, 4.55, cz, 'police', 'Chave da Delegacia');
     addWeaponPickup(cx + 0.8, h + 0.18, cz, 'rifle', 'Rifle de Caça');
     lootSpawns.push({ x: cx, y: 4.6, z: cz, type: 'ammo' }, { x: cx, y: 8.6, z: cz, type: 'grenade' });
@@ -3542,7 +3824,7 @@ export function buildPostApocalypticWorld(
     addWeedCluster(x, z, 5, 2.4, baseY + 0.04);
   }
 
-  function addTallGrassPatch(cx: number, cz: number, count = 18, radius = 3.6, baseY?: number): void {
+  function addTallGrassPatch(cx: number, cz: number, count = 11, radius = 3.6, baseY?: number): void {
     const palette = [0x6e9c38, 0x56822b, 0x7ba842, 0x4c7524, 0x8db34b];
     for (let i = 0; i < count; i++) {
       const h = hashPos(cx * 0.7 + i * 3.1, cz * 0.9 - i * 2.3);
@@ -3563,7 +3845,7 @@ export function buildPostApocalypticWorld(
     }
   }
 
-  function addForestFernCluster(cx: number, cz: number, count = 8, radius = 3.2, baseY?: number): void {
+  function addForestFernCluster(cx: number, cz: number, count = 5, radius = 3.2, baseY?: number): void {
     const palette = [0x3d7a2b, 0x2f6823, 0x4b8f34, 0x356e28];
     for (let i = 0; i < count; i++) {
       const h = hashPos(cx * 0.83 + i * 4.1, cz * 0.77 - i * 3.7);
@@ -3754,18 +4036,20 @@ export function buildPostApocalypticWorld(
     loc.p(2.5, 2.6, 0, 0.22, 0.22, 4.8, Materials.darkWood, false, false);
     loc.p(0, 7.5, -2.5, 4.8, 0.22, 0.22, Materials.darkWood, false, false);
 
-    // 2-flight switchback stairs up to the fire-lookout deck
-    loc.p(-3.75, 5.0, -2.1, 1.85, 0.32, 1.8, Materials.wood, true, true);
-    buildStaircaseRotated(cx, cz, rotY, -3.75, baseY + 0.24, 3.3, 8, 0, -0.78, 1.55, Materials.wood, 4.92);
-    loc.p(3.75, deckY, 2.1, 1.85, 0.32, 1.8, Materials.wood, true, true);
-    buildStaircaseRotated(cx, cz, rotY, 3.75, baseY + 5.12, -2.6, 8, 0, 0.78, 1.55, Materials.wood, 5.02);
+    // 2-flight switchback stairs up to the fire-lookout deck (zero air gaps or pillar clipping)
+    loc.p(-3.85, 5.0, -0.3, 2.1, 0.34, 2.2, Materials.wood, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -3.85, baseY + 0.24, 3.8, 8, 0, -0.72, 1.6, Materials.wood, 4.93);
+    loc.p(-1.05, 5.0, 3.45, 2.1, 0.34, 2.2, Materials.wood, true, true);
+    loc.p(1.10, deckY, 3.60, 2.1, 0.36, 2.2, Materials.wood, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -0.7, baseY + 5.17, 3.85, 8, 0.50, 0, 1.55, Materials.wood, 5.01);
 
     // Upper lookout deck + wrap-around guardrails
     loc.p(0, deckY, 0, 6.8, 0.36, 6.8, Materials.wood, true, true);
     loc.p(0, deckY + 0.7, -3.2, 6.8, 1.05, 0.22, Materials.darkWood, true, false);
-    loc.p(-1.5, deckY + 0.7, 3.2, 3.6, 1.05, 0.22, Materials.darkWood, true, false);
+    loc.p(-1.65, deckY + 0.7, 3.2, 3.3, 1.05, 0.22, Materials.darkWood, true, false);
+    loc.p(2.75, deckY + 0.7, 3.2, 1.1, 1.05, 0.22, Materials.darkWood, true, false);
     loc.p(-3.2, deckY + 0.7, 0, 0.22, 1.05, 6.4, Materials.darkWood, true, false);
-    loc.p(3.2, deckY + 0.7, -1.3, 0.22, 1.05, 3.8, Materials.darkWood, true, false);
+    loc.p(3.2, deckY + 0.7, 0, 0.22, 1.05, 6.4, Materials.darkWood, true, false);
 
     // Lookout cabin on deck (4.4 x 4.4) with open panoramic window bays & pitched roof
     loc.p(-2.0, deckY + 1.8, -2.0, 0.35, 3.2, 0.35, Materials.darkWood, true, true);
@@ -3885,20 +4169,22 @@ export function buildPostApocalypticWorld(
       bucket.geos.push(geo);
     };
 
+    const { x: pondX, z: pondZ } = getWaterfallPondPos();
+
     // 1. North Creek Ribbon (West -> East into Waterfall Lagoon)
     const northPts: Array<{ x: number; z: number }> = [];
-    for (let x = -512; x <= WATERFALL_POND_X + 4; x += 10) {
+    for (let x = -800; x <= pondX + 6; x += 12) {
       northPts.push({ x, z: getNorthCreekZ(x) });
     }
     // 2. East Creek Ribbon (Waterfall Lagoon -> South along East Forest)
     const eastPts: Array<{ x: number; z: number }> = [];
-    for (let z = WATERFALL_POND_Z - 4; z <= 360; z += 10) {
+    for (let z = pondZ - 6; z <= 640; z += 12) {
       eastPts.push({ x: getEastCreekX(z), z });
     }
     // 3. West Forest Tributary (North Creek -> South through West Hills)
     const westPts: Array<{ x: number; z: number }> = [];
-    const westStartZ = getNorthCreekZ(-368) - 4;
-    for (let z = westStartZ; z <= 295; z += 10) {
+    const westStartZ = getNorthCreekZ(getWestCreekBaseX()) - 6;
+    for (let z = westStartZ; z <= 560; z += 12) {
       westPts.push({ x: getWestCreekX(z), z });
     }
 
@@ -3953,22 +4239,22 @@ export function buildPostApocalypticWorld(
     emitCreekRibbon(eastPts, 10.2);
     emitCreekRibbon(westPts, 9.4);
 
-    // 4. Scenic Waterfall & Deep Lagoon at NE cliff junction (342, -352)
+    // 4. Scenic Waterfall & Deep Lagoon at NE cliff junction
     const pondGeo = new THREE.CircleGeometry(WATERFALL_POND_RADIUS + 2.5, 24);
     pondGeo.rotateX(-Math.PI / 2);
-    pondGeo.translate(WATERFALL_POND_X, CREEK_WATER_Y + 0.01, WATERFALL_POND_Z);
-    pushWaterGeo(pondGeo, WATERFALL_POND_X, WATERFALL_POND_Z);
+    pondGeo.translate(pondX, CREEK_WATER_Y + 0.01, pondZ);
+    pushWaterGeo(pondGeo, pondX, pondZ);
     minimapRoads.push({
-      x: WATERFALL_POND_X - WATERFALL_POND_RADIUS,
-      z: WATERFALL_POND_Z - WATERFALL_POND_RADIUS,
+      x: pondX - WATERFALL_POND_RADIUS,
+      z: pondZ - WATERFALL_POND_RADIUS,
       w: WATERFALL_POND_RADIUS * 2,
       d: WATERFALL_POND_RADIUS * 2,
       kind: 'creek',
     });
 
     // Rocky cascade cliff & whitewater falls pouring into the deep NE lagoon
-    const cliffX = WATERFALL_POND_X + 12;
-    const cliffZ = WATERFALL_POND_Z - 16;
+    const cliffX = pondX + 12;
+    const cliffZ = pondZ - 16;
     const cliffBase = terrainY(cliffX, cliffZ) - 1.5;
     addBlock(cliffX, cliffBase + 5.8, cliffZ, 16, 12.5, 7, Materials.stone, true, true);
     addBlock(cliffX, cliffBase + 12.2, cliffZ, 16.4, 0.8, 7.4, Materials.moss, false, false);
@@ -3991,9 +4277,9 @@ export function buildPostApocalypticWorld(
     worldGroup.add(fallMesh);
     addBlock(cliffX - 1, CREEK_WATER_Y + 0.18, cliffZ + 4.4, 9.2, 0.72, 2.8, Materials.pillowWhite, false, false);
     smokeAnchors.push({ x: cliffX - 1, y: CREEK_WATER_Y + 0.55, z: cliffZ + 4.4, kind: 'mist' });
-    addTallGrassPatch(WATERFALL_POND_X - 16, WATERFALL_POND_Z + 14, 18, 4.6);
-    addCattailCluster(WATERFALL_POND_X - 14, WATERFALL_POND_Z + 12, 8, 2.4);
-    addForestFernCluster(WATERFALL_POND_X - 17, WATERFALL_POND_Z + 15, 10, 4.0);
+    addTallGrassPatch(pondX - 16, pondZ + 14, 18, 4.6);
+    addCattailCluster(pondX - 14, pondZ + 12, 8, 2.4);
+    addForestFernCluster(pondX - 17, pondZ + 15, 10, 4.0);
 
     // Emit chunked water meshes (high FPS + distance culled)
     waterChunkGeos.forEach(({ cx, cz, geos }) => {
@@ -4010,7 +4296,7 @@ export function buildPostApocalypticWorld(
     });
 
     // 5. Walkable Wooden Bridges (7 bridges across North, East & West creek branches)
-    const northBridgeXs = [-210, 0, 210];
+    const northBridgeXs = [-310, 0, 310];
     northBridgeXs.forEach((bx) => {
       const bz = getNorthCreekZ(bx);
       const slopeDz = getNorthCreekZ(bx + 2) - getNorthCreekZ(bx - 2);
@@ -4018,7 +4304,7 @@ export function buildPostApocalypticWorld(
       buildWoodenBridge(bx, bz, 15.6, 4.6, -creekTangentAngle);
       bridgeCrossings.push({ x: bx, z: bz, rotY: -creekTangentAngle });
     });
-    const eastBridgeZs = [-170, 0, 170];
+    const eastBridgeZs = [-260, 0, 260];
     eastBridgeZs.forEach((ez) => {
       const ex = getEastCreekX(ez);
       const slopeDx = getEastCreekX(ez + 2) - getEastCreekX(ez - 2);
@@ -4032,21 +4318,21 @@ export function buildPostApocalypticWorld(
     bridgeCrossings.push({ x: westBx, z: westBz, rotY: Math.PI / 2 });
 
     // 6. Terrain-Hugging Dirt Forest Trails connecting city gates -> bridges -> watchtowers & cabins
-    addDirtTrailSegment(0, -262, 0, bridgeCrossings[1].z + 8, 5.2);
-    addDirtTrailSegment(0, bridgeCrossings[1].z - 8, 0, -445, 4.4);
-    addDirtTrailSegment(-210, -262, -210, bridgeCrossings[0].z + 8, 4.4);
-    addDirtTrailSegment(-210, bridgeCrossings[0].z - 8, -320, -430, 4.2);
-    addDirtTrailSegment(210, -262, 210, bridgeCrossings[2].z + 8, 4.4);
-    addDirtTrailSegment(210, bridgeCrossings[2].z - 8, 224, -442, 4.2);
-    addDirtTrailSegment(262, 0, bridgeCrossings[4].x - 8, 0, 5.0);
-    addDirtTrailSegment(bridgeCrossings[4].x + 8, 0, 440, 22, 4.2);
-    addDirtTrailSegment(286, -96, bridgeCrossings[3].x - 8, -170, 4.4);
-    addDirtTrailSegment(bridgeCrossings[3].x + 8, -170, 430, -238, 4.2);
-    addDirtTrailSegment(-262, 0, westBx + 8, 0, 5.0);
-    addDirtTrailSegment(westBx - 8, 0, -442, 160, 4.2);
-    addDirtTrailSegment(0, 262, 0, 435, 5.0);
-    addDirtTrailSegment(-210, 262, -310, 420, 4.2);
-    addDirtTrailSegment(210, 262, 290, 415, 4.2);
+    addDirtTrailSegment(0, -346, 0, bridgeCrossings[1].z + 8, 5.2);
+    addDirtTrailSegment(0, bridgeCrossings[1].z - 8, 0, -660, 4.4);
+    addDirtTrailSegment(-310, -346, -310, bridgeCrossings[0].z + 8, 4.4);
+    addDirtTrailSegment(-310, bridgeCrossings[0].z - 8, -440, -640, 4.2);
+    addDirtTrailSegment(310, -346, 310, bridgeCrossings[2].z + 8, 4.4);
+    addDirtTrailSegment(310, bridgeCrossings[2].z - 8, 350, -650, 4.2);
+    addDirtTrailSegment(346, 0, bridgeCrossings[4].x - 8, 0, 5.0);
+    addDirtTrailSegment(bridgeCrossings[4].x + 8, 0, 660, 40, 4.2);
+    addDirtTrailSegment(346, -130, bridgeCrossings[3].x - 8, -260, 4.4);
+    addDirtTrailSegment(bridgeCrossings[3].x + 8, -260, 620, -280, 4.2);
+    addDirtTrailSegment(-346, 0, westBx + 8, 0, 5.0);
+    addDirtTrailSegment(westBx - 8, 0, -660, 210, 4.2);
+    addDirtTrailSegment(0, 346, 0, 650, 5.0);
+    addDirtTrailSegment(-290, 346, -440, 620, 4.2);
+    addDirtTrailSegment(290, 346, 430, 615, 4.2);
 
     // 7. Wildlife Spawns across Forest Clearings, Hills, Creek Banks & Sky (herds & flocks)
     const spawns: Array<{ species: AnimalSpecies; x: number; y: number; z: number; angle: number }> = [];
@@ -4056,16 +4342,15 @@ export function buildPostApocalypticWorld(
     };
 
     const deerSpots: Array<[number, number]> = [
-      [-156, -298], [-58, -304], [62, -302], [176, -304], [-290, -296], [-430, -240],
-      [304, -220], [312, 48], [304, 212], [430, -112], [412, 154],
-      [-310, -88], [-306, 98], [-424, -44], [-428, 256],
-      [-286, 326], [-86, 336], [118, 334], [292, 318],
-      [320, -338], [-192, -396], [28, -424], [-404, 128], [404, -290],
+      [-180, -385], [-58, -395], [68, -392], [196, -394], [-370, -380], [-610, -310],
+      [395, -260], [405, 64], [395, 290], [600, -140], [580, 220],
+      [-400, -110], [-398, 128], [-610, -60], [-610, 340],
+      [-320, 420], [-96, 435], [148, 430], [340, 410],
+      [420, -450], [-250, -560], [45, -610], [-560, 175], [570, -410],
     ];
     deerSpots.forEach(([ax, az], idx) => {
       const sy = safeAnimalY(ax, az);
       if (sy !== null) spawns.push({ species: 'deer', x: ax, y: sy, z: az, angle: idx * 1.1 });
-      // Spawn herd companions on every second clearing
       if (idx % 2 === 0) {
         const cx2 = ax + 3.4;
         const cz2 = az - 2.6;
@@ -4075,9 +4360,9 @@ export function buildPostApocalypticWorld(
     });
 
     const foxSpots: Array<[number, number]> = [
-      [-236, -420], [-36, -428], [164, -412], [436, -342], [444, -20], [428, 270],
-      [-438, -320], [-432, 72], [-390, 344], [-152, 412], [62, 426], [244, 418],
-      [-108, -298], [94, -306], [294, -56], [-294, 48], [126, 296], [-126, 296],
+      [-280, -610], [-42, -620], [210, -580], [600, -480], [620, -30], [590, 380],
+      [-600, -440], [-610, 96], [-520, 480], [-200, 580], [82, 600], [320, 580],
+      [-140, -392], [120, -398], [385, -72], [-385, 64], [160, 392], [-160, 392],
     ];
     foxSpots.forEach(([ax, az], idx) => {
       const sy = safeAnimalY(ax, az);
@@ -4085,9 +4370,9 @@ export function buildPostApocalypticWorld(
     });
 
     const rabbitSpots: Array<[number, number]> = [
-      [-120, -292], [38, -294], [140, -290], [298, -142], [296, 128], [-294, -146],
-      [-298, 148], [-128, 304], [48, 312], [194, 308], [416, -276], [-414, -172],
-      [-418, 198], [386, 348], [-210, -328], [218, -328], [-328, -22], [326, 28],
+      [-150, -385], [48, -388], [180, -382], [392, -185], [392, 165], [-388, -190],
+      [-392, 190], [-165, 396], [64, 405], [248, 398], [580, -370], [-575, -240],
+      [-585, 270], [510, 480], [-280, -440], [285, -440], [-440, -32], [440, 38],
     ];
     rabbitSpots.forEach(([ax, az], idx) => {
       const sy = safeAnimalY(ax, az);
@@ -4101,10 +4386,10 @@ export function buildPostApocalypticWorld(
     });
 
     const birdSpots: Array<[number, number, number]> = [
-      [-260, 30, -370], [-40, 34, -400], [180, 32, -375], [360, 35, -310],
-      [410, 30, -80], [390, 29, 210], [-395, 29, -120], [-380, 31, 180],
-      [-180, 33, 380], [95, 32, 390], [0, 36, -180], [0, 36, 180],
-      [340, 28, -352], [-150, 27, -330], [290, 26, 80], [-290, 26, -60],
+      [-360, 30, -520], [-50, 34, -560], [260, 32, -520], [490, 35, -440],
+      [580, 30, -110], [540, 29, 290], [-560, 29, -160], [-530, 31, 250],
+      [-240, 33, 520], [130, 32, 540], [0, 36, -240], [0, 36, 240],
+      [470, 28, -480], [-200, 27, -450], [400, 26, 110], [-400, 26, -80],
     ];
     birdSpots.forEach(([ax, ay, az], idx) => {
       const baseH = ay + terrainY(ax, az) * 0.4;
@@ -4112,29 +4397,29 @@ export function buildPostApocalypticWorld(
       spawns.push({ species: 'bird', x: ax + 4, y: baseH + 2.2, z: az - 3, angle: idx * 0.85 + 0.45 });
     });
 
-    // 8. Automatic Forest Floor Undergrowth Carpet (instanced per 96m chunk for high FPS)
-    for (let fx = -486; fx <= 486; fx += 12) {
-      for (let fz = -486; fz <= 486; fz += 12) {
-        if (Math.abs(fx) < 262 && Math.abs(fz) < 262) continue;
-        if (Math.abs(fx) < 14 && Math.abs(fz) < 292) continue;
-        if (Math.abs(fz) < 14 && Math.abs(fx) < 292) continue;
-        const jx = fx + (hashPos(fx * 0.71, fz * 1.13) - 0.5) * 8.5;
-        const jz = fz + (hashPos(fz * 0.93, fx * 0.67) - 0.5) * 8.5;
-        if (Math.abs(jx) > 492 || Math.abs(jz) > 492) continue;
+    // 8. Automatic Forest Floor Undergrowth Carpet (instanced per 48m chunk for high FPS)
+    for (let fx = -756; fx <= 756; fx += 18) {
+      for (let fz = -756; fz <= 756; fz += 18) {
+        if (Math.abs(fx) < CITY_HALF_SIZE + 8 && Math.abs(fz) < CITY_HALF_SIZE + 8) continue;
+        if (Math.abs(fx) < 16 && Math.abs(fz) < 402) continue;
+        if (Math.abs(fz) < 16 && Math.abs(fx) < 402) continue;
+        const jx = fx + (hashPos(fx * 0.71, fz * 1.13) - 0.5) * 10.5;
+        const jz = fz + (hashPos(fz * 0.93, fx * 0.67) - 0.5) * 10.5;
+        if (Math.abs(jx) > 764 || Math.abs(jz) > 764) continue;
         if (flatPads.some((p) => Math.hypot(jx - p.x, jz - p.z) < p.r + 1.5)) continue;
         const cInfo = getCreekInfo(jx, jz, flatPads);
         if (cInfo.inWater || cInfo.groundY < CREEK_WATER_Y + 0.14) continue;
 
         const r = hashPos(jx * 1.9, jz * 2.3);
         if (r < 0.44) {
-          addForestFernCluster(jx, jz, 5, 3.0, undefined);
+          addForestFernCluster(jx, jz, 3, 3.0, undefined);
         } else if (r < 0.82) {
-          addTallGrassPatch(jx, jz, 8, 3.4);
+          addTallGrassPatch(jx, jz, 5, 3.4);
         } else {
-          addWeedCluster(jx, jz, 5, 2.6);
+          addWeedCluster(jx, jz, 3, 2.6);
         }
-        if (r > 0.84) {
-          addMushroomCluster(jx + 1.1, jz - 0.8, 3, 1.3);
+        if (r > 0.87) {
+          addMushroomCluster(jx + 1.1, jz - 0.8, 2, 1.3);
         }
       }
     }
@@ -4162,6 +4447,393 @@ export function buildPostApocalypticWorld(
     if (baseY !== 0) {
       addForestFernCluster(x, z, 5, 2.8);
     }
+  }
+
+  function buildFireStation(cx: number, cz: number, rotY = 0): void {
+    const w = 16;
+    const d = 14;
+    const floorH = 4.0;
+    const hw = w / 2;
+    const hd = d / 2;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'special', 'Corpo de Bombeiros');
+
+    loc.p(0, 0.18, 0, w + 0.4, 0.2, d + 0.4, Materials.grimeConcrete, true, false);
+    // Ground & 2nd floor exterior walls
+    for (let f = 0; f < 2; f++) {
+      const yBase = 0.28 + f * floorH;
+      loc.p(0, yBase + floorH / 2, -hd + 0.4, w, floorH, 0.8, Materials.brick, true, true);
+      loc.p(-hw + 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.brick, true, true);
+      loc.p(hw - 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.brick, true, true);
+      if (f === 0) {
+        // Left wide fire-truck bay + right pedestrian door
+        loc.p(-6.9, yBase + floorH / 2, hd - 0.4, 2.2, floorH, 0.8, Materials.brick, true, true);
+        loc.p(-3.0, yBase + 3.45, hd - 0.4, 5.6, 1.1, 0.8, Materials.redMetal, true, true);
+        loc.p(0.8, yBase + floorH / 2, hd - 0.4, 2.0, floorH, 0.8, Materials.brick, true, true);
+        loc.p(5.8, yBase + floorH / 2, hd - 0.4, 4.4, floorH, 0.8, Materials.brick, true, true);
+        loc.p(2.7, yBase + 3.4, hd - 0.4, 2.4, 1.2, 0.8, Materials.brick, true, true);
+        addInteractiveDoor(cx, cz, rotY, 2.7, yBase, hd - 0.4, 2.1, 2.75, 0.22, Materials.redMetal, 'Porta dos Bombeiros');
+      } else {
+        loc.p(-4.6, yBase + 0.6, hd - 0.4, 6.8, 1.2, 0.8, Materials.brick, true, false);
+        loc.p(-4.6, yBase + 2.0, hd - 0.4, 6.8, 1.6, 0.6, Materials.window, true, false);
+        loc.p(-4.6, yBase + 3.4, hd - 0.4, 6.8, 1.2, 0.8, Materials.brick, true, true);
+        loc.p(4.6, yBase + 0.6, hd - 0.4, 6.8, 1.2, 0.8, Materials.brick, true, false);
+        loc.p(4.6, yBase + 2.0, hd - 0.4, 6.8, 1.6, 0.6, Materials.window, true, false);
+        loc.p(4.6, yBase + 3.4, hd - 0.4, 6.8, 1.2, 0.8, Materials.brick, true, true);
+        loc.p(0, yBase + floorH / 2, hd - 0.4, 2.4, floorH, 0.8, Materials.brick, true, true);
+      }
+    }
+
+    // Upper floor slab with clean West stairwell cutout (x in [-7.2, -4.0])
+    const slabY = 0.28 + floorH - 0.15;
+    loc.p(1.6, slabY, 0, 11.2, 0.3, 12.4, Materials.grimeConcrete, true, true);
+    loc.p(-5.6, slabY, 4.2, 3.2, 0.3, 4.0, Materials.grimeConcrete, true, true);
+    loc.p(-5.6, slabY, -4.55, 3.2, 0.3, 3.3, Materials.grimeConcrete, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -5.8, 0.28, -2.4, 7, 0, 1.0, 1.8, Materials.metal, floorH);
+
+    // Roof + Red Beacon Siren Tower
+    const roofY = 0.28 + floorH * 2;
+    loc.p(0, roofY + 0.22, 0, w + 0.6, 0.44, d + 0.6, Materials.slateRoof, true, true);
+    loc.p(0, 4.5, hd + 0.22, 7.2, 1.0, 0.3, Materials.redMetal, false, true);
+    loc.p(-5.5, roofY + 2.2, -4.5, 2.4, 4.0, 2.4, Materials.brick, true, true);
+    loc.p(-5.5, roofY + 4.4, -4.5, 2.7, 0.4, 2.7, Materials.redMetal, false, true);
+    loc.p(-5.5, roofY + 4.85, -4.5, 0.45, 0.45, 0.45, Materials.redNeonGlow, false, false);
+
+    // Firehouse interior props (fire pole, lockers, cots, desk)
+    loc.p(4.6, 4.2, -3.5, 0.2, 7.6, 0.2, Materials.yellowMetal, false, false);
+    const [cx1, cz1] = loc.toWorld(1.5, -4.2);
+    addMilitaryCotAndRadio(cx1, 0.28, cz1, rotY);
+    const [dx1, dz1] = loc.toWorld(2.2, -3.5);
+    addDetailedOfficeDesk(dx1, 4.28, dz1, rotY);
+    const [bx1, bz1] = loc.toWorld(-1.2, -3.6);
+    addDetailedBed(bx1, 4.28, bz1, rotY);
+    const [hx, hz] = loc.toWorld(hw + 1.2, hd - 1.2);
+    addHydrant(hx, hz);
+
+    const [l1x, l1z] = loc.toWorld(-2.4, 0.5);
+    const [l2x, l2z] = loc.toWorld(1.2, 1.0);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'scrap' },
+      { x: l2x, y: 4.35, z: l2z, type: 'medkit' }
+    );
+  }
+
+  function buildCentralBank(cx: number, cz: number, rotY = 0): void {
+    const w = 16;
+    const d = 14;
+    const floorH = 4.0;
+    const hw = w / 2;
+    const hd = d / 2;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'special', 'Banco Central');
+
+    loc.p(0, 0.18, 0, w + 0.6, 0.2, d + 0.6, Materials.tileFloor, true, false);
+    // Classical entrance columns on front porch
+    [-5.6, -2.6, 2.6, 5.6].forEach((px) => {
+      loc.p(px, 4.2, hd + 0.55, 0.72, 8.0, 0.72, Materials.whiteConcrete, true, true);
+    });
+    loc.p(0, 8.45, hd + 0.55, w + 0.8, 0.7, 1.4, Materials.cobble, false, true);
+
+    for (let f = 0; f < 2; f++) {
+      const yBase = 0.28 + f * floorH;
+      loc.p(0, yBase + floorH / 2, -hd + 0.4, w, floorH, 0.8, Materials.beigeConcrete, true, true);
+      loc.p(-hw + 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.beigeConcrete, true, true);
+      loc.p(hw - 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.beigeConcrete, true, true);
+      if (f === 0) {
+        loc.p(-4.6, yBase + floorH / 2, hd - 0.4, 6.8, floorH, 0.8, Materials.beigeConcrete, true, true);
+        loc.p(4.6, yBase + floorH / 2, hd - 0.4, 6.8, floorH, 0.8, Materials.beigeConcrete, true, true);
+        loc.p(0, yBase + 3.4, hd - 0.4, 2.8, 1.2, 0.8, Materials.beigeConcrete, true, true);
+        addInteractiveDoor(cx, cz, rotY, 0, yBase, hd - 0.4, 2.5, 2.75, 0.24, Materials.modernGlass, 'Porta do Banco');
+      } else {
+        loc.p(-4.4, yBase + 0.6, hd - 0.4, 7.2, 1.2, 0.8, Materials.beigeConcrete, true, false);
+        loc.p(-4.4, yBase + 2.0, hd - 0.4, 7.2, 1.6, 0.6, Materials.modernGlass, true, false);
+        loc.p(-4.4, yBase + 3.4, hd - 0.4, 7.2, 1.2, 0.8, Materials.beigeConcrete, true, true);
+        loc.p(4.4, yBase + 0.6, hd - 0.4, 7.2, 1.2, 0.8, Materials.beigeConcrete, true, false);
+        loc.p(4.4, yBase + 2.0, hd - 0.4, 7.2, 1.6, 0.6, Materials.modernGlass, true, false);
+        loc.p(4.4, yBase + 3.4, hd - 0.4, 7.2, 1.2, 0.8, Materials.beigeConcrete, true, true);
+        loc.p(0, yBase + floorH / 2, hd - 0.4, 2.0, floorH, 0.8, Materials.beigeConcrete, true, true);
+      }
+    }
+
+    // Armored Vault Room on ground floor (x in [-6.8, -1.6], z in [-6.0, -2.0])
+    loc.p(-1.6, 2.28, -4.0, 0.5, 3.8, 4.0, Materials.grimeConcrete, true, true);
+    loc.p(-5.8, 2.28, -2.0, 2.0, 3.8, 0.5, Materials.grimeConcrete, true, true);
+    loc.p(-2.5, 2.28, -2.0, 1.8, 3.8, 0.5, Materials.grimeConcrete, true, true);
+    loc.p(-4.1, 3.55, -2.0, 2.0, 1.2, 0.5, Materials.steelSafe, true, true);
+    addInteractiveDoor(cx, cz, rotY, -4.1, 0.28, -2.0, 1.7, 2.7, 0.28, Materials.steelSafe, 'Porta do Cofre');
+    addInteractiveSafe(cx, cz, rotY, -5.2, 0.28, -4.9, ['scrap', 'ammo', 'grenade']);
+    addInteractiveSafe(cx, cz, rotY, -3.0, 0.28, -4.9, ['ammo', 'medkit', 'scrap']);
+
+    // Teller counter
+    loc.p(0.5, 0.85, -0.4, 4.4, 1.1, 0.75, Materials.darkWood, true, true);
+    loc.p(0.5, 1.9, -0.4, 4.2, 1.0, 0.08, Materials.modernGlass, true, false);
+
+    // East staircase & upper slab with clean cutout (x in [+4.0, +7.2])
+    const slabY = 0.28 + floorH - 0.15;
+    loc.p(-1.6, slabY, 0, 11.2, 0.3, 12.4, Materials.tileFloor, true, true);
+    loc.p(5.6, slabY, -4.55, 3.2, 0.3, 3.3, Materials.tileFloor, true, true);
+    loc.p(5.6, slabY, 4.2, 3.2, 0.3, 4.0, Materials.tileFloor, true, true);
+    buildStaircaseRotated(cx, cz, rotY, 5.6, 0.28, -2.35, 7, 0, 1.0, 1.8, Materials.wood, floorH);
+
+    // 2nd floor manager office
+    const [dx, dz] = loc.toWorld(-3.5, 2.5);
+    addDetailedOfficeDesk(dx, 4.28, dz, rotY + Math.PI);
+    addInteractiveSafe(cx, cz, rotY, -5.8, 4.28, -4.8, ['grenade', 'ammo', 'scrap']);
+
+    const roofY = 0.28 + floorH * 2;
+    loc.p(0, roofY + 0.22, 0, w + 0.6, 0.44, d + 0.6, Materials.cobble, true, true);
+
+    const [l1x, l1z] = loc.toWorld(-4.1, -3.5);
+    const [l2x, l2z] = loc.toWorld(-1.2, 0.2);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'scrap' },
+      { x: l2x, y: 4.35, z: l2z, type: 'ammo' }
+    );
+  }
+
+  function buildPharmacy(cx: number, cz: number, rotY = 0): void {
+    const w = 12;
+    const d = 10;
+    const hw = w / 2;
+    const hd = d / 2;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'hospital', 'Farmácia');
+
+    loc.p(0, 0.18, 0, w + 0.4, 0.2, d + 0.4, Materials.tileFloor, true, false);
+    loc.p(0, 2.2, -hd + 0.4, w, 4.0, 0.8, Materials.whiteConcrete, true, true);
+    loc.p(-hw + 0.4, 2.2, 0, 0.8, 4.0, d - 1.6, Materials.whiteConcrete, true, true);
+    loc.p(hw - 0.4, 2.2, 0, 0.8, 4.0, d - 1.6, Materials.whiteConcrete, true, true);
+
+    const doorZ = hd - 0.4;
+    [-3.75, 3.75].forEach((sx) => {
+      loc.p(sx, 0.65, doorZ, 4.5, 1.1, 0.8, Materials.whiteConcrete, true, false);
+      loc.p(sx, 2.1, doorZ, 4.5, 1.8, 0.6, Materials.modernGlass, true, false);
+      loc.p(sx, 3.6, doorZ, 4.5, 1.2, 0.8, Materials.whiteConcrete, true, true);
+    });
+    loc.p(0, 3.6, doorZ, 3.0, 1.2, 0.8, Materials.whiteConcrete, true, true);
+    addInteractiveDoor(cx, cz, rotY, 0, 0.28, doorZ, 2.7, 2.7, 0.22, Materials.modernGlass, 'Porta da Farmácia');
+
+    // Green medical cross fascia sign
+    loc.p(0, 4.44, 0, w + 0.6, 0.45, d + 0.6, Materials.slateRoof, true, true);
+    loc.p(0, 3.15, hd + 0.7, w - 1.0, 0.3, 1.4, Materials.stuccoSage, false, true);
+    loc.p(0, 5.1, hd + 0.15, 1.8, 0.52, 0.22, Materials.toxicGlow, false, false);
+    loc.p(0, 5.1, hd + 0.15, 0.52, 1.8, 0.22, Materials.toxicGlow, false, false);
+
+    const [ax1, az1] = loc.toWorld(-3.0, -0.6);
+    addSupermarketAisle(ax1, 0.28, az1, rotY, 3.6);
+    const [ax2, az2] = loc.toWorld(3.0, -0.6);
+    addSupermarketAisle(ax2, 0.28, az2, rotY, 3.6);
+    const [ckx, ckz] = loc.toWorld(-0.8, -3.2);
+    addCheckoutCounter(ckx, 0.28, ckz, rotY);
+    addInteractiveFridge(cx, cz, rotY, 3.8, 0.28, -3.6);
+
+    alarmZones.push({ x: cx, y: 1.5, z: cz, radius: 7.0, label: 'Alarme da Farmácia', triggered: false });
+    const [l1x, l1z] = loc.toWorld(0, 0.4);
+    const [l2x, l2z] = loc.toWorld(-2.4, -3.0);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'medkit' },
+      { x: l2x, y: 0.35, z: l2z, type: 'water' }
+    );
+  }
+
+  function buildAbandonedSchool(cx: number, cz: number, rotY = 0): void {
+    const w = 16;
+    const d = 14;
+    const floorH = 3.8;
+    const hw = w / 2;
+    const hd = d / 2;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'special', 'Escola Municipal');
+
+    loc.p(0, 0.18, 0, w + 0.5, 0.2, d + 0.5, Materials.tileFloor, true, false);
+    for (let f = 0; f < 2; f++) {
+      const yBase = 0.28 + f * floorH;
+      loc.p(0, yBase + floorH / 2, -hd + 0.4, w, floorH, 0.8, Materials.terracottaBrick, true, true);
+      loc.p(-hw + 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.terracottaBrick, true, true);
+      loc.p(hw - 0.4, yBase + floorH / 2, 0, 0.8, floorH, d - 1.6, Materials.terracottaBrick, true, true);
+      [-4.6, 4.6].forEach((sx) => {
+        loc.p(sx, yBase + 0.6, hd - 0.4, 6.8, 1.2, 0.8, Materials.terracottaBrick, true, false);
+        loc.p(sx, yBase + 2.0, hd - 0.4, 6.8, 1.6, 0.6, Materials.window, true, false);
+        loc.p(sx, yBase + 3.25, hd - 0.4, 6.8, 1.1, 0.8, Materials.terracottaBrick, true, true);
+      });
+      if (f === 0) {
+        loc.p(0, yBase + 3.25, hd - 0.4, 2.4, 1.1, 0.8, Materials.terracottaBrick, true, true);
+        addInteractiveDoor(cx, cz, rotY, 0, yBase, hd - 0.4, 2.3, 2.7, 0.22, Materials.darkWood, 'Entrada da Escola');
+      } else {
+        loc.p(0, yBase + floorH / 2, hd - 0.4, 2.4, floorH, 0.8, Materials.terracottaBrick, true, true);
+      }
+
+      // Classroom desks & hallway lockers (strictly clear of East staircase x >= 4.0)
+      [-4.4, -1.8, 0.8].forEach((dxOff) => {
+        loc.p(dxOff, yBase + 0.42, -3.8, 1.1, 0.84, 0.72, Materials.wood, true, true);
+        loc.p(dxOff, yBase + 0.42, 2.2, 1.1, 0.84, 0.72, Materials.wood, true, true);
+      });
+      loc.p(-4.2, yBase + 1.0, 0, 5.2, 2.0, 0.55, Materials.blueMetal, true, true);
+    }
+
+    const slabY = 0.28 + floorH - 0.15;
+    loc.p(-1.6, slabY, 0, 11.2, 0.3, 12.4, Materials.tileFloor, true, true);
+    loc.p(5.6, slabY, -4.55, 3.2, 0.3, 3.3, Materials.tileFloor, true, true);
+    loc.p(5.6, slabY, 4.2, 3.2, 0.3, 4.0, Materials.tileFloor, true, true);
+    buildStaircaseRotated(cx, cz, rotY, 5.6, 0.28, -2.35, 7, 0, 1.0, 1.8, Materials.wood, floorH);
+
+    const roofY = 0.28 + floorH * 2;
+    loc.p(0, roofY + 0.25, 0, w + 0.6, 0.5, d + 0.6, Materials.slateRoof, true, true);
+    loc.p(0, 3.2, hd + 0.6, 3.4, 0.25, 1.4, Materials.metal, false, true);
+
+    const [l1x, l1z] = loc.toWorld(-3.0, 3.5);
+    const [l2x, l2z] = loc.toWorld(-2.4, -2.2);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'food' },
+      { x: l2x, y: 4.15, z: l2z, type: 'medkit' }
+    );
+  }
+
+  function buildWarehouse(cx: number, cz: number, rotY = 0): void {
+    const w = 16;
+    const d = 14;
+    const hw = w / 2;
+    const hd = d / 2;
+    const wallH = 6.8;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'special', 'Galpão Industrial');
+
+    loc.p(0, 0.18, 0, w + 0.4, 0.2, d + 0.4, Materials.grimeConcrete, true, false);
+    loc.p(0, 0.28 + wallH / 2, -hd + 0.35, w, wallH, 0.7, Materials.corrugatedMetal, true, true);
+    loc.p(-hw + 0.35, 0.28 + wallH / 2, 0, 0.7, wallH, d - 1.4, Materials.corrugatedMetal, true, true);
+    loc.p(hw - 0.35, 0.28 + wallH / 2, 0, 0.7, wallH, d - 1.4, Materials.corrugatedMetal, true, true);
+
+    // Front wall with wide open loading dock (x in [-2.6, +2.6]) + pedestrian steel door at x=+5.0
+    loc.p(-5.3, 0.28 + wallH / 2, hd - 0.35, 5.4, wallH, 0.7, Materials.corrugatedMetal, true, true);
+    loc.p(0, 0.28 + 5.15, hd - 0.35, 5.2, 3.3, 0.7, Materials.corrugatedMetal, true, true);
+    loc.p(3.4, 0.28 + wallH / 2, hd - 0.35, 1.6, wallH, 0.7, Materials.corrugatedMetal, true, true);
+    loc.p(6.9, 0.28 + wallH / 2, hd - 0.35, 2.2, wallH, 0.7, Materials.corrugatedMetal, true, true);
+    loc.p(5.0, 0.28 + 5.15, hd - 0.35, 1.8, 3.3, 0.7, Materials.corrugatedMetal, true, true);
+    addInteractiveDoor(cx, cz, rotY, 5.0, 0.28, hd - 0.35, 1.6, 2.9, 0.22, Materials.metal, 'Porta do Galpão');
+
+    // Roof
+    loc.p(0, 0.28 + wallH + 0.22, 0, w + 0.8, 0.44, d + 0.8, Materials.slateRoof, true, true);
+
+    // Cargo crate stacks inside bay
+    loc.p(-0.6, 0.98, -3.5, 2.2, 1.4, 2.2, Materials.crate, true, true);
+    loc.p(-0.6, 2.38, -3.5, 1.6, 1.4, 1.6, Materials.crate, true, true);
+    loc.p(2.2, 0.98, -3.6, 2.0, 1.4, 2.0, Materials.crate, true, true);
+
+    // Steel mezzanine catwalk (y=4.08) + West steel staircase (x in [-6.5, -4.7], clear of walls & catwalk)
+    const catY = 3.93;
+    loc.p(-5.55, catY, 4.2, 3.3, 0.3, 4.0, Materials.metal, true, true);
+    loc.p(1.65, catY, 4.2, 11.1, 0.3, 4.0, Materials.metal, true, true);
+    loc.p(5.4, catY, -2.05, 3.6, 0.3, 8.5, Materials.metal, true, true);
+    buildStaircaseRotated(cx, cz, rotY, -5.6, 0.28, -2.35, 7, 0, 1.0, 1.8, Materials.metal, 3.8);
+
+    const [dx, dz] = loc.toWorld(hw + 1.4, -2.0);
+    addDumpster(dx, dz, rotY + Math.PI / 2);
+    const [bx, bz] = loc.toWorld(-4.6, hd + 1.5);
+    addExplosiveBarrel(bx, bz);
+
+    const [l1x, l1z] = loc.toWorld(1.5, -1.0);
+    const [l2x, l2z] = loc.toWorld(5.4, -3.5);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'scrap' },
+      { x: l2x, y: 4.15, z: l2z, type: 'ammo' }
+    );
+  }
+
+  function buildRetroDiner(cx: number, cz: number, rotY = 0): void {
+    const w = 12;
+    const d = 10;
+    const hw = w / 2;
+    const hd = d / 2;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'special', 'Lanchonete');
+
+    loc.p(0, 0.18, 0, w + 0.4, 0.2, d + 0.4, Materials.kitchenTile, true, false);
+    loc.p(0, 2.2, -hd + 0.4, w, 4.0, 0.8, Materials.whiteConcrete, true, true);
+    loc.p(-hw + 0.4, 2.2, 0, 0.8, 4.0, d - 1.6, Materials.whiteConcrete, true, true);
+    loc.p(hw - 0.4, 2.2, 0, 0.8, 4.0, d - 1.6, Materials.whiteConcrete, true, true);
+
+    const doorZ = hd - 0.4;
+    [-3.75, 3.75].forEach((sx) => {
+      loc.p(sx, 0.65, doorZ, 4.5, 1.1, 0.8, Materials.redMetal, true, false);
+      loc.p(sx, 2.1, doorZ, 4.5, 1.8, 0.6, Materials.modernGlass, true, false);
+      loc.p(sx, 3.6, doorZ, 4.5, 1.2, 0.8, Materials.whiteConcrete, true, true);
+    });
+    loc.p(0, 3.6, doorZ, 3.0, 1.2, 0.8, Materials.whiteConcrete, true, true);
+    addInteractiveDoor(cx, cz, rotY, 0, 0.28, doorZ, 2.6, 2.7, 0.22, Materials.modernGlass, 'Porta da Lanchonete');
+
+    // Roof + Retro red neon trim & awning
+    loc.p(0, 4.44, 0, w + 0.8, 0.45, d + 0.8, Materials.slateRoof, true, true);
+    loc.p(0, 4.68, hd + 0.35, w + 0.6, 0.22, 0.22, Materials.redNeonGlow, false, false);
+    loc.p(0, 3.15, hd + 0.75, w - 0.8, 0.32, 1.5, Materials.awningRed, false, true, 0.2, 0, 0);
+
+    // Serving counter, interactive fridge & diner booths
+    loc.p(-0.5, 0.75, -1.6, 6.2, 0.95, 0.85, Materials.redMetal, true, true);
+    addInteractiveFridge(cx, cz, rotY, -3.8, 0.28, -3.5);
+    const [d1x, d1z] = loc.toWorld(-3.2, 1.8);
+    addDetailedDiningSet(d1x, 0.28, d1z, rotY);
+    const [d2x, d2z] = loc.toWorld(3.2, 1.8);
+    addDetailedDiningSet(d2x, 0.28, d2z, rotY);
+
+    const [l1x, l1z] = loc.toWorld(-0.5, -0.5);
+    const [l2x, l2z] = loc.toWorld(2.8, -3.2);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'food' },
+      { x: l2x, y: 0.35, z: l2z, type: 'water' }
+    );
+  }
+
+  function buildTwoStoryMotel(cx: number, cz: number, rotY = 0): void {
+    const w = 16;
+    const d = 12;
+    const floorH = 3.6;
+    const loc = createLocal(cx, cz, rotY);
+    loc.pushMinimap(w, d, 'house', 'Motel de Beira de Estrada');
+
+    // Ground slab across rooms + front walkway + exterior East staircase pad
+    loc.p(0, 0.18, 0, w + 0.4, 0.2, d + 0.4, Materials.grimeConcrete, true, false);
+    // Exterior East staircase footprint stays completely outside rooms (rooms x in [-7.6, +4.8], stairs x in [+5.6, +7.2])
+    for (let f = 0; f < 2; f++) {
+      const yBase = 0.28 + f * floorH;
+      // Back & side walls of motel wing (x in [-7.6, +4.8], z in [-5.4, +1.8])
+      loc.p(-1.4, yBase + floorH / 2, -5.0, 12.4, floorH, 0.8, Materials.stuccoBeige, true, true);
+      loc.p(-7.2, yBase + floorH / 2, -1.8, 0.8, floorH, 6.4, Materials.stuccoBeige, true, true);
+      loc.p(4.4, yBase + floorH / 2, -1.8, 0.8, floorH, 6.4, Materials.stuccoBeige, true, true);
+      // Room divider walls
+      loc.p(-3.2, yBase + floorH / 2, -1.8, 0.4, floorH, 6.0, Materials.stuccoBeige, true, true);
+      loc.p(0.6, yBase + floorH / 2, -1.8, 0.4, floorH, 6.0, Materials.stuccoBeige, true, true);
+
+      // Front room walls with open doorways onto balcony/walkway at z=+1.4
+      [-5.2, -1.3, 2.5].forEach((rx) => {
+        loc.p(rx - 1.35, yBase + floorH / 2, 1.4, 1.3, floorH, 0.6, Materials.stuccoBeige, true, true);
+        loc.p(rx + 1.35, yBase + floorH / 2, 1.4, 1.3, floorH, 0.6, Materials.stuccoBeige, true, true);
+        loc.p(rx, yBase + 3.1, 1.4, 1.6, 1.0, 0.6, Materials.stuccoBeige, true, true);
+        addInteractiveDoor(cx, cz, rotY, rx, yBase, 1.4, 1.35, 2.6, 0.2, Materials.wood, `Quarto ${f === 0 ? '1' : '2'}`);
+        const [bx, bz] = loc.toWorld(rx, -3.1);
+        addDetailedBed(bx, yBase, bz, rotY);
+      });
+    }
+
+    // 2nd floor room ceiling/floor + continuous front balcony + East landing
+    const balY = 0.28 + floorH - 0.15;
+    loc.p(-1.4, balY, -1.8, 12.4, 0.3, 6.8, Materials.parquetFloor, true, true);
+    loc.p(-1.4, balY, 3.45, 12.4, 0.3, 3.9, Materials.grimeConcrete, true, true);
+    loc.p(6.4, balY, 3.45, 3.2, 0.3, 3.9, Materials.grimeConcrete, true, true);
+    // Balcony front safety railing (leaves East stair entry at x > 4.8 wide open)
+    loc.p(-1.4, balY + 0.68, 5.28, 12.4, 1.05, 0.2, Materials.metal, true, false);
+    // Exterior East staircase (clear of rooms & railing!)
+    buildStaircaseRotated(cx, cz, rotY, 6.4, 0.28, -2.4, 6, 0, 1.0, 1.6, Materials.metal, floorH);
+
+    // Roof + Motel sign
+    const roofY = 0.28 + floorH * 2;
+    loc.p(-1.4, roofY + 0.24, -0.4, 13.4, 0.48, 9.8, Materials.slateRoof, true, true);
+    loc.p(-1.4, roofY + 0.85, 4.4, 4.6, 0.9, 0.24, Materials.redNeonGlow, false, false);
+
+    const [l1x, l1z] = loc.toWorld(-5.2, -1.0);
+    const [l2x, l2z] = loc.toWorld(2.5, -1.0);
+    lootSpawns.push(
+      { x: l1x, y: 0.35, z: l1z, type: 'food' },
+      { x: l2x, y: 3.95, z: l2z, type: 'ammo' }
+    );
   }
 
   function buildGasStation(cx: number, cz: number, rotY = 0): void {
@@ -4700,15 +5372,15 @@ export function buildPostApocalypticWorld(
   connectedMetroPairs.forEach((pair) => buildConnectedMetroTunnel(pair));
   const animalSpawns = buildForestCreekAndTrails();
 
-  // Distant Backdrop outside ±525: towering redwood mountain ridges on N/E/W & ruined skyline South
+  // Distant Backdrop outside ±815: towering redwood mountain ridges on N/E/W & ruined skyline South
   const skylineMats = [Materials.grimeConcrete, Materials.mossyStoneBrick, Materials.slateRoof, Materials.officePanel];
   for (let side = 0; side < 4; side++) {
-    for (let k = -540; k <= 540; k += 32) {
+    for (let k = -MAP_HALF_SIZE; k <= MAP_HALF_SIZE; k += 36) {
       const seed = Math.abs(k * 13 + side * 37);
-      const dist = 528 + (seed % 42);
+      const dist = MAP_HALF_SIZE - 12 + (seed % 42);
       const bx = side < 2 ? k : side === 2 ? -dist : dist;
       const bz = side === 0 ? -dist : side === 1 ? dist : k;
-      if (side === 1 && Math.abs(k) < 260) {
+      if (side === 1 && Math.abs(k) < CITY_HALF_SIZE) {
         const bw = 16 + (seed % 11);
         const bd = 16 + ((seed >> 2) % 11);
         const bh = 28 + (seed % 32);
@@ -4791,56 +5463,31 @@ export function buildPostApocalypticWorld(
       case 'asphalt_rect': {
         addWorldAlignedRoad(item.x, item.z, w, d, item.rotY);
         minimapRoads.push({ x: item.x - w / 2, z: item.z - d / 2, w, d, kind: 'road' });
+        const nearRoadIntersection = (coord: number) =>
+          Math.abs(coord) < 17 ||
+          [55, 109, 163, 217, 271, 325].some((c) => Math.abs(Math.abs(coord) - c) < 8.5);
         if (item.variant === 1) {
           for (let z = item.z - d / 2 + 2; z <= item.z + d / 2 - 2; z += 4) {
-            if (
-              Math.abs(z) >= 17 &&
-              Math.abs(Math.abs(z) - 48) >= 9 &&
-              Math.abs(Math.abs(z) - 96) >= 8 &&
-              Math.abs(Math.abs(z) - 141.5) >= 8 &&
-              Math.abs(Math.abs(z) - 187) >= 8 &&
-              Math.abs(Math.abs(z) - 232.5) >= 8
-            ) {
+            if (!nearRoadIntersection(z)) {
               addBlock(item.x, 0.050, z, 0.34, 0.016, 2.1, Materials.roadStripe, false, false);
             }
           }
           for (let z = item.z - d / 2 + 6; z <= item.z + d / 2 - 6; z += 18) {
-            if (
-              Math.abs(z) >= 16 &&
-              Math.abs(Math.abs(z) - 48) >= 8 &&
-              Math.abs(Math.abs(z) - 96) >= 8 &&
-              Math.abs(Math.abs(z) - 141.5) >= 8 &&
-              Math.abs(Math.abs(z) - 187) >= 8 &&
-              Math.abs(Math.abs(z) - 232.5) >= 8
-            ) {
-              const side = (Math.abs(Math.round(z)) % 36 === 0) ? -1 : 1;
+            if (!nearRoadIntersection(z)) {
+              const side = Math.abs(Math.round(z)) % 36 === 0 ? -1 : 1;
               addWeedCluster(item.x + side * (w / 2 - 0.8), z, 4, 1.3, 0.04);
               addRubblePatch(item.x - side * (w / 2 - 1.2), z + 5, 3, 0.65, 0.04);
             }
           }
         } else if (item.variant === 2) {
           for (let x = item.x - w / 2 + 2; x <= item.x + w / 2 - 2; x += 4) {
-            if (
-              Math.abs(x) >= 17 &&
-              Math.abs(Math.abs(x) - 48) >= 9 &&
-              Math.abs(Math.abs(x) - 96) >= 8 &&
-              Math.abs(Math.abs(x) - 141.5) >= 8 &&
-              Math.abs(Math.abs(x) - 187) >= 8 &&
-              Math.abs(Math.abs(x) - 232.5) >= 8
-            ) {
+            if (!nearRoadIntersection(x)) {
               addBlock(x, 0.050, item.z, 2.1, 0.016, 0.34, Materials.roadStripe, false, false);
             }
           }
           for (let x = item.x - w / 2 + 6; x <= item.x + w / 2 - 6; x += 18) {
-            if (
-              Math.abs(x) >= 16 &&
-              Math.abs(Math.abs(x) - 48) >= 8 &&
-              Math.abs(Math.abs(x) - 96) >= 8 &&
-              Math.abs(Math.abs(x) - 141.5) >= 8 &&
-              Math.abs(Math.abs(x) - 187) >= 8 &&
-              Math.abs(Math.abs(x) - 232.5) >= 8
-            ) {
-              const side = (Math.abs(Math.round(x)) % 36 === 0) ? -1 : 1;
+            if (!nearRoadIntersection(x)) {
+              const side = Math.abs(Math.round(x)) % 36 === 0 ? -1 : 1;
               addWeedCluster(x, item.z + side * (d / 2 - 0.8), 4, 1.3, 0.04);
               addRubblePatch(x + 5, item.z - side * (d / 2 - 1.2), 3, 0.65, 0.04);
             }
@@ -4980,6 +5627,27 @@ export function buildPostApocalypticWorld(
         break;
       case 'police_station':
         buildPoliceClinic(item.x, item.z, item.rotY, false);
+        break;
+      case 'fire_station':
+        buildFireStation(item.x, item.z, item.rotY);
+        break;
+      case 'bank':
+        buildCentralBank(item.x, item.z, item.rotY);
+        break;
+      case 'pharmacy':
+        buildPharmacy(item.x, item.z, item.rotY);
+        break;
+      case 'school':
+        buildAbandonedSchool(item.x, item.z, item.rotY);
+        break;
+      case 'warehouse':
+        buildWarehouse(item.x, item.z, item.rotY);
+        break;
+      case 'diner':
+        buildRetroDiner(item.x, item.z, item.rotY);
+        break;
+      case 'motel':
+        buildTwoStoryMotel(item.x, item.z, item.rotY);
         break;
       case 'supermarket':
         buildSupermarket(item.x, item.z, item.rotY);
@@ -5144,6 +5812,7 @@ export function buildPostApocalypticWorld(
       const mesh = new THREE.Mesh(merged, mat);
       mesh.castShadow = !isSoftwareGl;
       mesh.receiveShadow = true;
+      mesh.userData.originallyCastsShadow = true;
       tagChunkMesh(mesh, chunkKey, TERRAIN_CHUNK_SIZE * 0.95);
       worldGroup.add(mesh);
     }
@@ -5172,16 +5841,13 @@ export function buildPostApocalypticWorld(
     const weedGeo = mergeGeometries([weedPlaneA, weedPlaneB], false) ?? weedPlaneA;
     weedPlaneA.dispose();
     weedPlaneB.dispose();
+    const weedMat = new THREE.MeshLambertMaterial({
+      map: Materials.weedTuft.map,
+      alphaTest: 0.35,
+      side: THREE.DoubleSide,
+    });
     weedBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const weedMat = new THREE.MeshStandardMaterial({
-        map: Materials.weedTuft.map,
-        alphaTest: 0.35,
-        side: THREE.DoubleSide,
-        roughness: 0.94,
-        envMapIntensity: 0.04,
-      });
-      applyWindSway(weedMat, Materials.windUniforms, { strength: 0.075, speed: 1.75, pinMode: 'bottom' });
-      const weedInst = new THREE.InstancedMesh(weedGeo.clone(), weedMat, matrices.length);
+      const weedInst = new THREE.InstancedMesh(weedGeo, weedMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         weedInst.setMatrixAt(i, matrices[i]);
         weedInst.setColorAt(i, colors[i]);
@@ -5189,13 +5855,13 @@ export function buildPostApocalypticWorld(
       weedInst.instanceMatrix.needsUpdate = true;
       if (weedInst.instanceColor) weedInst.instanceColor.needsUpdate = true;
       weedInst.computeBoundingSphere();
-      weedInst.receiveShadow = true;
+      weedInst.receiveShadow = false;
       weedInst.userData.ignoreBullet = true;
+      weedInst.userData.isFoliageChunk = true;
       weedInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      weedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      weedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(weedInst);
     });
-    weedGeo.dispose();
   }
 
   if (tallGrassBuckets.size > 0) {
@@ -5206,16 +5872,13 @@ export function buildPostApocalypticWorld(
     const tgGeo = mergeGeometries([tgPlaneA, tgPlaneB], false) ?? tgPlaneA;
     tgPlaneA.dispose();
     tgPlaneB.dispose();
+    const tgMat = new THREE.MeshLambertMaterial({
+      map: Materials.tallGrassTuft.map,
+      alphaTest: 0.34,
+      side: THREE.DoubleSide,
+    });
     tallGrassBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const tgMat = new THREE.MeshStandardMaterial({
-        map: Materials.tallGrassTuft.map,
-        alphaTest: 0.34,
-        side: THREE.DoubleSide,
-        roughness: 0.93,
-        envMapIntensity: 0.04,
-      });
-      applyWindSway(tgMat, Materials.windUniforms, { strength: 0.14, speed: 2.05, pinMode: 'bottom' });
-      const tallGrassInst = new THREE.InstancedMesh(tgGeo.clone(), tgMat, matrices.length);
+      const tallGrassInst = new THREE.InstancedMesh(tgGeo, tgMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         tallGrassInst.setMatrixAt(i, matrices[i]);
         tallGrassInst.setColorAt(i, colors[i]);
@@ -5223,13 +5886,13 @@ export function buildPostApocalypticWorld(
       tallGrassInst.instanceMatrix.needsUpdate = true;
       if (tallGrassInst.instanceColor) tallGrassInst.instanceColor.needsUpdate = true;
       tallGrassInst.computeBoundingSphere();
-      tallGrassInst.receiveShadow = true;
+      tallGrassInst.receiveShadow = false;
       tallGrassInst.userData.ignoreBullet = true;
+      tallGrassInst.userData.isFoliageChunk = true;
       tallGrassInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      tallGrassInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      tallGrassInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(tallGrassInst);
     });
-    tgGeo.dispose();
   }
 
   if (fernBuckets.size > 0) {
@@ -5245,14 +5908,11 @@ export function buildPostApocalypticWorld(
     fBladeA.dispose();
     fBladeB.dispose();
     fBladeC.dispose();
+    const fernMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+    });
     fernBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const fernMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.92,
-        envMapIntensity: 0.04,
-      });
-      applyWindSway(fernMat, Materials.windUniforms, { strength: 0.08, speed: 1.85, pinMode: 'bottom' });
-      const fernInst = new THREE.InstancedMesh(fernGeo.clone(), fernMat, matrices.length);
+      const fernInst = new THREE.InstancedMesh(fernGeo, fernMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         fernInst.setMatrixAt(i, matrices[i]);
         fernInst.setColorAt(i, colors[i]);
@@ -5260,13 +5920,13 @@ export function buildPostApocalypticWorld(
       fernInst.instanceMatrix.needsUpdate = true;
       if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
       fernInst.computeBoundingSphere();
-      fernInst.receiveShadow = true;
+      fernInst.receiveShadow = false;
       fernInst.userData.ignoreBullet = true;
+      fernInst.userData.isFoliageChunk = true;
       fernInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      fernInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      fernInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(fernInst);
     });
-    fernGeo.dispose();
   }
 
   if (mushroomBuckets.size > 0) {
@@ -5276,9 +5936,9 @@ export function buildPostApocalypticWorld(
     const mushGeo = mergeGeometries([stem, cap], false) ?? cap;
     stem.dispose();
     cap.dispose();
+    const mushMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     mushroomBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const mushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
-      const mushInst = new THREE.InstancedMesh(mushGeo.clone(), mushMat, matrices.length);
+      const mushInst = new THREE.InstancedMesh(mushGeo, mushMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         mushInst.setMatrixAt(i, matrices[i]);
         mushInst.setColorAt(i, colors[i]);
@@ -5286,13 +5946,13 @@ export function buildPostApocalypticWorld(
       mushInst.instanceMatrix.needsUpdate = true;
       if (mushInst.instanceColor) mushInst.instanceColor.needsUpdate = true;
       mushInst.computeBoundingSphere();
-      mushInst.receiveShadow = true;
+      mushInst.receiveShadow = false;
       mushInst.userData.ignoreBullet = true;
+      mushInst.userData.isFoliageChunk = true;
       mushInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      mushInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      mushInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(mushInst);
     });
-    mushGeo.dispose();
   }
 
   if (cattailBuckets.size > 0) {
@@ -5302,10 +5962,9 @@ export function buildPostApocalypticWorld(
     const reedGeo = mergeGeometries([stalk, head], false) ?? stalk;
     stalk.dispose();
     head.dispose();
+    const reedMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     cattailBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const reedMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-      applyWindSway(reedMat, Materials.windUniforms, { strength: 0.11, speed: 1.9, pinMode: 'bottom' });
-      const reedInst = new THREE.InstancedMesh(reedGeo.clone(), reedMat, matrices.length);
+      const reedInst = new THREE.InstancedMesh(reedGeo, reedMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         reedInst.setMatrixAt(i, matrices[i]);
         reedInst.setColorAt(i, colors[i]);
@@ -5313,20 +5972,20 @@ export function buildPostApocalypticWorld(
       reedInst.instanceMatrix.needsUpdate = true;
       if (reedInst.instanceColor) reedInst.instanceColor.needsUpdate = true;
       reedInst.computeBoundingSphere();
-      reedInst.receiveShadow = true;
+      reedInst.receiveShadow = false;
       reedInst.userData.ignoreBullet = true;
+      reedInst.userData.isFoliageChunk = true;
       reedInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      reedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      reedInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(reedInst);
     });
-    reedGeo.dispose();
   }
 
   if (rubbleBuckets.size > 0) {
     const rubGeo = new THREE.BoxGeometry(1, 1, 1);
+    const rubMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     rubbleBuckets.forEach(({ cx, cz, matrices, colors }) => {
-      const rubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
-      const rubInst = new THREE.InstancedMesh(rubGeo.clone(), rubMat, matrices.length);
+      const rubInst = new THREE.InstancedMesh(rubGeo, rubMat, matrices.length);
       for (let i = 0; i < matrices.length; i++) {
         rubInst.setMatrixAt(i, matrices[i]);
         rubInst.setColorAt(i, colors[i]);
@@ -5334,12 +5993,12 @@ export function buildPostApocalypticWorld(
       rubInst.instanceMatrix.needsUpdate = true;
       if (rubInst.instanceColor) rubInst.instanceColor.needsUpdate = true;
       rubInst.computeBoundingSphere();
-      rubInst.receiveShadow = true;
+      rubInst.receiveShadow = false;
+      rubInst.userData.isFoliageChunk = true;
       rubInst.userData.chunkPos = { x: cx * FOLIAGE_CHUNK_SIZE, z: cz * FOLIAGE_CHUNK_SIZE };
-      rubInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.9;
+      rubInst.userData.chunkRadius = FOLIAGE_CHUNK_SIZE * 0.72;
       worldGroup.add(rubInst);
     });
-    rubGeo.dispose();
   }
 
   return {

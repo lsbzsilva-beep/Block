@@ -1,41 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Backpack,
+  BookOpen,
   ChevronDown,
   ChevronUp,
-  Compass,
   Crosshair,
-  Download,
   Droplets,
-  Eraser,
   Feather,
   Flame,
   Flashlight,
-  Grid,
-  Hammer,
+  Home,
   KeyRound,
-  Map as MapIcon,
   Maximize2,
   Minimize2,
   Moon,
-  MousePointer2,
-  Move,
   Package,
-  Pencil,
   Play,
   RotateCcw,
   RotateCw,
   ShieldAlert,
+  Shuffle,
   Skull,
   Sparkles,
   Sun,
-  Trash2,
-  Undo2,
-  Upload,
   Utensils,
   Volume2,
   VolumeX,
-  Wand2,
   Wrench,
   X,
   Zap,
@@ -45,17 +35,39 @@ import {
 import { GameEngine } from './game/engine';
 import {
   KEY_LABELS,
-  MAP_CATALOG,
   WEAPON_STATS,
   type BannerMessage,
-  type EditorStateSnapshot,
+  type DifficultyMode,
   type HudSnapshot,
   type LootType,
-  type MapItemCategory,
+  type StartTimePreset,
   type WeaponId,
 } from './game/types';
 
 const WEAPON_ORDER: WeaponId[] = ['m4', 'shotgun', 'rifle', 'crowbar'];
+
+const SEED_PREFIXES = ['ZONA', 'SECOIA', 'RUINA', 'CINZA', 'BRUMA', 'NORTE', 'FERRO', 'ABRIGO'];
+
+function createRandomSeedCode(): string {
+  const prefix = SEED_PREFIXES[Math.floor(Math.random() * SEED_PREFIXES.length)];
+  const num = 1000 + Math.floor(Math.random() * 9000);
+  return `${prefix}-${num}`;
+}
+
+const DIFFICULTY_INFO: Record<DifficultyMode, { label: string; summary: string }> = {
+  normal: {
+    label: 'Normal',
+    summary: 'Suprimentos equilibrados (120 balas, 1 kit médico) e dano padrão.',
+  },
+  hard: {
+    label: 'Difícil',
+    summary: 'Munição reduzida (95 balas) e infectados mais rápidos e resistentes.',
+  },
+  nightmare: {
+    label: 'Pesadelo',
+    summary: 'Sem kit médico inicial (75 balas), hordas frequentes e dano letal.',
+  },
+};
 
 const INITIAL_HUD: HudSnapshot = {
   hp: 100,
@@ -98,28 +110,6 @@ const INITIAL_HUD: HudSnapshot = {
   backpackUsed: 8,
   backpackMax: 24,
 };
-
-const INITIAL_EDITOR: EditorStateSnapshot = {
-  active: false,
-  tool: 'place',
-  selectedCatalogType: 'house_1',
-  rotationDeg: 0,
-  gridSnap: 2,
-  itemCount: 0,
-  canUndo: false,
-  selectedPlacedItem: null,
-  hoverCoord: null,
-  zoomPct: 100,
-};
-
-const EDITOR_CATEGORIES: Array<{ id: MapItemCategory; label: string }> = [
-  { id: 'roads', label: 'Vias & Asfalto' },
-  { id: 'buildings', label: 'Casas & Prédios' },
-  { id: 'services', label: 'Hospital & Serviços' },
-  { id: 'vehicles', label: 'Veículos' },
-  { id: 'signs', label: 'Placas & Sinais' },
-  { id: 'nature', label: 'Árvores & Rua' },
-];
 
 function VoxelHeart({ state }: { state: 'full' | 'half' | 'empty' }) {
   return (
@@ -267,19 +257,14 @@ export default function App() {
   const joystickTouchIdRef = useRef<number | null>(null);
   const lookTouchIdRef = useRef<number | null>(null);
   const lastLookRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const editorTouchIdRef = useRef<number | null>(null);
-  const pinchDistRef = useRef<number | null>(null);
-  const zoomHoldTimerRef = useRef<number | null>(null);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
   const lastPointerTapRef = useRef<number>(0);
 
-  const [screen, setScreen] = useState<'start' | 'playing' | 'gameover' | 'editor'>('start');
+  const [screen, setScreen] = useState<'start' | 'playing' | 'gameover'>('start');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [editorState, setEditorState] = useState<EditorStateSnapshot>(INITIAL_EDITOR);
-  const [editorCategory, setEditorCategory] = useState<MapItemCategory>('roads');
-  const [paletteOpen, setPaletteOpen] = useState(true);
-  const [confirmAction, setConfirmAction] = useState<'clear' | 'reset' | null>(null);
-  const [editorToast, setEditorToast] = useState<string | null>(null);
+  const [seedInput, setSeedInput] = useState<string>('ZONA-4829');
+  const [startTime, setStartTime] = useState<StartTimePreset>('sunset');
+  const [difficulty, setDifficulty] = useState<DifficultyMode>('normal');
+  const [showGuide, setShowGuide] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [backpackOpen, setBackpackOpen] = useState(false);
@@ -292,6 +277,8 @@ export default function App() {
     day: 1,
     kills: 0,
   });
+  const [initError, setInitError] = useState<string | null>(null);
+  const [fps, setFps] = useState<number>(60);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -301,51 +288,57 @@ export default function App() {
     let flashTimeout: number | undefined;
     let hitTimeout: number | undefined;
 
-    const engine = new GameEngine(mount, {
-      onHudUpdate: (nextHud) => setHud(nextHud),
-      onBanner: (msg) => {
-        setBanner(msg);
-        window.clearTimeout(bannerTimeout);
-        bannerTimeout = window.setTimeout(() => setBanner(null), 3000);
-      },
-      onScreenFlash: (kind) => {
-        setFlashKind(kind);
-        window.clearTimeout(flashTimeout);
-        flashTimeout = window.setTimeout(() => setFlashKind('none'), 220);
-      },
-      onHitMarker: (crit) => {
-        setHitState(crit ? 'crit' : 'hit');
-        window.clearTimeout(hitTimeout);
-        hitTimeout = window.setTimeout(() => setHitState('none'), 120);
-      },
-      onGameOver: (reason, day, kills) => {
-        setBackpackOpen(false);
-        setWorkbenchOpen(false);
-        setGameOverInfo({ reason, day, kills });
-        setScreen('gameover');
-      },
-      onWorkbenchToggle: (open) => {
-        if (open) setBackpackOpen(false);
-        setWorkbenchOpen(open);
-      },
-      onBackpackToggle: (open) => {
-        setWorkbenchOpen(false);
-        setBackpackOpen(open);
-        engine.setPauseOverlay(open);
-      },
-      onEditorChange: (nextEditor) => setEditorState(nextEditor),
-    });
+    let engine: GameEngine | null = null;
+    try {
+      engine = new GameEngine(mount, {
+        onHudUpdate: (nextHud) => setHud(nextHud),
+        onBanner: (msg) => {
+          setBanner(msg);
+          window.clearTimeout(bannerTimeout);
+          bannerTimeout = window.setTimeout(() => setBanner(null), 3000);
+        },
+        onScreenFlash: (kind) => {
+          setFlashKind(kind);
+          window.clearTimeout(flashTimeout);
+          flashTimeout = window.setTimeout(() => setFlashKind('none'), 220);
+        },
+        onHitMarker: (crit) => {
+          setHitState(crit ? 'crit' : 'hit');
+          window.clearTimeout(hitTimeout);
+          hitTimeout = window.setTimeout(() => setHitState('none'), 120);
+        },
+        onGameOver: (reason, day, kills) => {
+          setBackpackOpen(false);
+          setWorkbenchOpen(false);
+          setGameOverInfo({ reason, day, kills });
+          setScreen('gameover');
+        },
+        onWorkbenchToggle: (open) => {
+          if (open) setBackpackOpen(false);
+          setWorkbenchOpen(open);
+        },
+        onBackpackToggle: (open) => {
+          setWorkbenchOpen(false);
+          setBackpackOpen(open);
+          engine?.setPauseOverlay(open);
+        },
+        onFpsUpdate: (nextFps) => setFps(nextFps),
+      });
 
-    engineRef.current = engine;
-    if (minimapRef.current) {
-      engine.setMinimapCanvas(minimapRef.current);
+      engineRef.current = engine;
+      if (minimapRef.current) {
+        engine.setMinimapCanvas(minimapRef.current);
+      }
+      setInitError(null);
+    } catch (err) {
+      setInitError(err instanceof Error ? err.message : 'Falha ao inicializar renderização WebGL 3D.');
     }
 
     return () => {
       window.clearTimeout(bannerTimeout);
       window.clearTimeout(flashTimeout);
       window.clearTimeout(hitTimeout);
-      engine.dispose();
+      engine?.dispose();
       engineRef.current = null;
     };
   }, []);
@@ -368,11 +361,6 @@ export default function App() {
       document.removeEventListener('webkitfullscreenchange', onFsChange);
     };
   }, []);
-
-  const showEditorToast = (msg: string) => {
-    setEditorToast(msg);
-    window.setTimeout(() => setEditorToast((prev) => (prev === msg ? null : prev)), 2500);
-  };
 
   const handleToggleFullscreen = async () => {
     try {
@@ -410,22 +398,6 @@ export default function App() {
       }
     } catch {
       setIsFullscreen((v) => !v);
-      showEditorToast('Modo tela cheia mobile alternado');
-    }
-  };
-
-  const startZoomHold = (delta: number) => {
-    engineRef.current?.editorZoom(delta);
-    if (zoomHoldTimerRef.current) window.clearInterval(zoomHoldTimerRef.current);
-    zoomHoldTimerRef.current = window.setInterval(() => {
-      engineRef.current?.editorZoom(delta * 0.65);
-    }, 90);
-  };
-
-  const stopZoomHold = () => {
-    if (zoomHoldTimerRef.current) {
-      window.clearInterval(zoomHoldTimerRef.current);
-      zoomHoldTimerRef.current = null;
     }
   };
 
@@ -436,71 +408,43 @@ export default function App() {
     engineRef.current?.setPauseOverlay(next);
   };
 
+  const handleRandomizeSeed = () => {
+    const nextSeed = createRandomSeedCode();
+    setSeedInput(nextSeed);
+    engineRef.current?.previewProceduralSeed(nextSeed);
+  };
+
   const handleStartGame = () => {
     setBackpackOpen(false);
     setWorkbenchOpen(false);
+    const activeSeed = seedInput.trim() || 'ZONA-4829';
+    setSeedInput(activeSeed);
     setScreen('playing');
-    engineRef.current?.startNewGame();
+    engineRef.current?.startProceduralMatch({
+      seed: activeSeed,
+      startTime,
+      difficulty,
+    });
   };
 
-  const handleOpenEditor = () => {
-    setConfirmAction(null);
-    setWorkbenchOpen(false);
+  const handleRestartWithNewSeed = () => {
+    const nextSeed = createRandomSeedCode();
+    setSeedInput(nextSeed);
     setBackpackOpen(false);
-    setScreen('editor');
-    engineRef.current?.enterMapEditor();
-  };
-
-  const handleExitEditorToStart = () => {
-    setConfirmAction(null);
-    stopZoomHold();
-    engineRef.current?.exitMapEditor(false);
-    setScreen('start');
-  };
-
-  const handlePlayFromEditor = () => {
-    setConfirmAction(null);
-    stopZoomHold();
-    engineRef.current?.exitMapEditor(true);
+    setWorkbenchOpen(false);
     setScreen('playing');
+    engineRef.current?.startProceduralMatch({
+      seed: nextSeed,
+      startTime,
+      difficulty,
+    });
   };
 
-  const handleGenerateRandomCity = () => {
-    setConfirmAction(null);
-    engineRef.current?.generateRandomCity();
-    showEditorToast('Nova cidade gerada automaticamente!');
-  };
-
-  const handleExportMap = () => {
-    if (!engineRef.current) return;
-    const json = engineRef.current.exportMapJson();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'blockcraft-cidade.json';
-    a.click();
-    URL.revokeObjectURL(url);
-    showEditorToast('Mapa exportado em JSON');
-  };
-
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !engineRef.current) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const ok = engineRef.current?.importMapJson(String(reader.result || ''));
-      showEditorToast(ok ? 'Mapa importado com sucesso!' : 'Arquivo JSON inválido');
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
-  const handleCycleSnap = () => {
-    const snaps = [6, 2, 1, 0];
-    const idx = snaps.indexOf(editorState.gridSnap);
-    const next = snaps[(idx + 1) % snaps.length];
-    engineRef.current?.setEditorSnap(next);
+  const handleReturnToMenu = () => {
+    setBackpackOpen(false);
+    setWorkbenchOpen(false);
+    engineRef.current?.returnToMenu();
+    setScreen('start');
   };
 
   const handleToggleMute = () => {
@@ -567,45 +511,12 @@ export default function App() {
       <div
         ref={mountRef}
         className="fixed inset-0 z-0"
-        onMouseDown={(e) => {
-          if (screen === 'editor') {
-            engineRef.current?.onEditorPointerDown(e.clientX, e.clientY, e.button, e.shiftKey);
-          }
-        }}
-        onMouseMove={(e) => {
-          if (screen === 'editor') {
-            engineRef.current?.onEditorPointerMove(e.clientX, e.clientY);
-          }
-        }}
-        onMouseUp={() => {
-          if (screen === 'editor') {
-            engineRef.current?.onEditorPointerUp();
-          }
-        }}
         onWheel={(e) => {
-          if (screen === 'editor') {
-            engineRef.current?.onEditorWheel(e.deltaY);
-          } else if (screen === 'playing' && !workbenchOpen && !backpackOpen) {
+          if (screen === 'playing' && !workbenchOpen && !backpackOpen) {
             engineRef.current?.adjustGameplayZoom(e.deltaY > 0 ? 5 : -5);
           }
         }}
         onTouchStart={(e) => {
-          if (screen === 'editor') {
-            if (e.touches.length === 2) {
-              const t0 = e.touches[0];
-              const t1 = e.touches[1];
-              pinchDistRef.current = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
-              editorTouchIdRef.current = null;
-              engineRef.current?.onEditorPointerUp();
-              return;
-            }
-            if (editorTouchIdRef.current === null && e.changedTouches.length > 0) {
-              const t = e.changedTouches[0];
-              editorTouchIdRef.current = t.identifier;
-              engineRef.current?.onEditorPointerDown(t.clientX, t.clientY, 0, false);
-            }
-            return;
-          }
           if (screen !== 'playing' || workbenchOpen || backpackOpen) return;
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i];
@@ -617,26 +528,6 @@ export default function App() {
           }
         }}
         onTouchMove={(e) => {
-          if (screen === 'editor') {
-            if (e.touches.length === 2 && pinchDistRef.current !== null) {
-              const t0 = e.touches[0];
-              const t1 = e.touches[1];
-              const nextDist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
-              if (nextDist > 5 && pinchDistRef.current > 5) {
-                engineRef.current?.onEditorPinchZoom(nextDist / pinchDistRef.current);
-              }
-              pinchDistRef.current = nextDist;
-              return;
-            }
-            for (let i = 0; i < e.changedTouches.length; i++) {
-              const t = e.changedTouches[i];
-              if (t.identifier === editorTouchIdRef.current) {
-                engineRef.current?.onEditorPointerMove(t.clientX, t.clientY);
-                break;
-              }
-            }
-            return;
-          }
           if (screen !== 'playing' || workbenchOpen || backpackOpen) return;
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i];
@@ -650,17 +541,6 @@ export default function App() {
           }
         }}
         onTouchEnd={(e) => {
-          if (screen === 'editor') {
-            if (e.touches.length < 2) pinchDistRef.current = null;
-            for (let i = 0; i < e.changedTouches.length; i++) {
-              if (e.changedTouches[i].identifier === editorTouchIdRef.current) {
-                editorTouchIdRef.current = null;
-                engineRef.current?.onEditorPointerUp();
-                break;
-              }
-            }
-            return;
-          }
           for (let i = 0; i < e.changedTouches.length; i++) {
             if (e.changedTouches[i].identifier === lookTouchIdRef.current) {
               lookTouchIdRef.current = null;
@@ -670,9 +550,6 @@ export default function App() {
         }}
         onTouchCancel={() => {
           lookTouchIdRef.current = null;
-          editorTouchIdRef.current = null;
-          pinchDistRef.current = null;
-          if (screen === 'editor') engineRef.current?.onEditorPointerUp();
         }}
       />
 
@@ -726,8 +603,14 @@ export default function App() {
       {/* Active Gameplay HUD — Clean & Screenshot-faithful */}
       {screen === 'playing' && (
         <div className="fixed inset-0 z-20 pointer-events-none">
-          {/* Top-Left: Compact Mission Card + Unboxed Inline Telemetry */}
+          {/* Top-Left: FPS Counter + Compact Mission Card + Unboxed Inline Telemetry */}
           <div className="fixed top-3 left-3 sm:top-4 sm:left-4 flex flex-col gap-1.5 max-w-[168px] sm:max-w-[270px]">
+            <div className="self-start bg-black/70 border border-stone-600/80 rounded-sm px-2 py-0.5 shadow-md flex items-center gap-1.5 text-[10px] sm:text-[11px] font-mono-hud font-bold">
+              <span className="text-stone-400">FPS</span>
+              <span className={fps >= 45 ? 'text-emerald-400' : fps >= 25 ? 'text-amber-300' : 'text-red-400'}>
+                {fps}
+              </span>
+            </div>
             <div className="bg-black/60 border border-stone-600/80 rounded-sm px-2.5 py-1.5 shadow-md">
               <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-stone-100 leading-tight">
                 <span className="text-amber-400 font-black">!</span>
@@ -819,11 +702,11 @@ export default function App() {
 
               <button
                 type="button"
-                {...tapHandlers(handleOpenEditor)}
-                className="pointer-events-auto touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-sky-300 cursor-pointer"
-                title="Editor de Mapa"
+                {...tapHandlers(handleReturnToMenu)}
+                className="pointer-events-auto touch-none bg-black/60 hover:bg-black/85 border border-stone-600/80 rounded-sm p-2 text-stone-200 cursor-pointer"
+                title="Voltar ao Menu de Partida"
               >
-                <Pencil className="w-4 h-4" />
+                <Home className="w-4 h-4" />
               </button>
 
               <button
@@ -1459,426 +1342,176 @@ export default function App() {
         </div>
       )}
 
-      {/* Start Menu */}
+      {/* FPS Counter on Start / Game Over */}
+      {(screen === 'start' || screen === 'gameover') && (
+        <div className="fixed top-3 left-3 z-40 pointer-events-none bg-black/75 border border-stone-600/80 rounded-sm px-2 py-0.5 shadow-md flex items-center gap-1.5 text-[11px] font-mono-hud font-bold">
+          <span className="text-stone-400">FPS</span>
+          <span className={fps >= 45 ? 'text-emerald-400' : fps >= 25 ? 'text-amber-300' : 'text-red-400'}>
+            {fps}
+          </span>
+        </div>
+      )}
+
+      {/* Start Match Menu */}
       {screen === 'start' && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-stone-950/75 p-4 touch-manipulation">
-          <div className="touch-scroll-y bg-stone-900/95 border border-stone-700 rounded-xl max-w-lg w-full p-5 sm:p-8 shadow-2xl max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-stone-950/70 p-4 touch-manipulation">
+          <div className="touch-scroll-y bg-stone-900/95 border border-stone-700 rounded-xl max-w-lg w-full p-5 sm:p-7 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-2 mb-2">
               <div className="text-xs font-mono-hud text-amber-400 tracking-wider uppercase">
-                Zona de Quarentena · Mundo Aberto 3D
+                Sobrevivência 3D · Mundo Procedural
               </div>
               <button
+                type="button"
                 onClick={handleToggleFullscreen}
                 className="px-2.5 py-1 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-[11px] font-semibold text-stone-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                title="Tela cheia mobile"
+                title="Tela cheia"
               >
                 {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5 text-sky-300" />}
                 <span>{isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}</span>
               </button>
             </div>
-            <h1 className="font-display text-3xl sm:text-4xl font-bold text-stone-100 leading-tight mb-3">
+
+            <h1 className="font-display text-3xl sm:text-4xl font-bold text-stone-100 leading-tight mb-2">
               BlockCraft: Dead City
             </h1>
+
+            {initError && (
+              <div className="mb-4 rounded-lg border border-red-500/80 bg-red-950/70 px-3 py-2 text-xs text-red-200">
+                Erro WebGL: {initError}
+              </div>
+            )}
+
             <p className="text-stone-300 text-sm leading-relaxed mb-4">
-              Explore uma cidade devastada cercada por uma vasta floresta de secoias gigantes, grama alta, riacho com cachoeira e pontes, postos de vigia elevados, animais silvestres, túnel de metrô, passarelas aéreas e zona de quarentena.
+              Cada partida gera uma nova cidade em ruínas cercada por floresta de secoias, colinas, riacho com cachoeira e abrigos secretos.
             </p>
 
-            <div className="bg-stone-950/80 border border-stone-800 rounded-lg p-3.5 mb-5 text-xs text-stone-300 space-y-1.5">
-              <div className="font-semibold text-amber-300">Guia de Sobrevivência</div>
-              <div>· Aperte [E] (ou toque no botão) para pegar itens, chaves, armas, abrir portas, geladeiras, cofres e descansar em fogueiras.</div>
-              <div>· Use [1-4] (ou os slots na tela) para alternar entre M4, Escopeta 12G, Rifle e Pé de Cabra (arromba portas!).</div>
-              <div>· Cuidado com barris vermelhos explosivos e alarmes de carros/lojas que atraem zumbis próximos.</div>
-              <div>· PC: WASD mover, Click atirar, E interagir, R recarregar, 1-4 armas, B/I mochila, V empurrar, G granada, F lanterna, Q mirar, H modo voar.</div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                onClick={handleStartGame}
-                className="flex-1 py-3 px-4 rounded-lg bg-red-700 hover:bg-red-600 border border-red-400 text-white font-display font-bold text-base tracking-wide transition-colors cursor-pointer whitespace-nowrap"
-              >
-                Entrar na Cidade
-              </button>
-              <button
-                onClick={handleOpenEditor}
-                className="py-3 px-4 rounded-lg bg-stone-800 hover:bg-stone-700 border border-sky-500/80 text-sky-200 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
-              >
-                <MapIcon className="w-4 h-4 text-sky-400" />
-                Editor de Mapa
-              </button>
-              <button
-                onClick={() => {
-                  engineRef.current?.generateRandomCity();
-                  handleStartGame();
-                }}
-                className="py-3 px-4 rounded-lg bg-indigo-800 hover:bg-indigo-700 border border-indigo-400 text-indigo-100 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2 whitespace-nowrap"
-                title="Gerar uma nova cidade procedural e jogar imediatamente"
-              >
-                <Wand2 className="w-4 h-4 text-indigo-300" />
-                Mapa Aleatório
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Interactive 3D City Map Editor HUD */}
-      {screen === 'editor' && (
-        <div className="fixed inset-0 z-20 pointer-events-none">
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".json,application/json"
-            onChange={handleImportFile}
-            className="hidden"
-          />
-
-          {/* Top Editor Bar */}
-          <div className="fixed top-2.5 left-2.5 right-2.5 flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
-            <div className="flex flex-wrap items-center gap-1.5 bg-stone-950/92 border border-stone-700 rounded-lg px-2 py-1.5 shadow-xl">
-              <button
-                onClick={handleExitEditorToStart}
-                className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-semibold text-stone-200 cursor-pointer whitespace-nowrap"
-              >
-                Voltar
-              </button>
-
-              <button
-                onClick={() => engineRef.current?.undoEditor()}
-                disabled={!editorState.canUndo}
-                className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 disabled:opacity-40 border border-stone-600 text-xs font-semibold text-stone-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Desfazer (Ctrl+Z)"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Desfazer</span>
-              </button>
-
-              <button
-                onClick={handleCycleSnap}
-                className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-mono-hud font-semibold text-sky-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Alternar encaixe na grade"
-              >
-                <Grid className="w-3.5 h-3.5" />
-                <span>{editorState.gridSnap > 0 ? `Grade ${editorState.gridSnap}m` : 'Livre'}</span>
-              </button>
-
-              <span className="px-2 text-[11px] font-mono-hud text-stone-400 whitespace-nowrap">
-                {editorState.itemCount} itens
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 bg-stone-950/92 border border-stone-700 rounded-lg px-2 py-1.5 shadow-xl">
-              <button
-                onClick={handleGenerateRandomCity}
-                className="px-2.5 py-1.5 rounded bg-indigo-700 hover:bg-indigo-600 border border-indigo-400 text-xs font-bold text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Gerar cidade automaticamente (pode desfazer com Ctrl+Z)"
-              >
-                <Wand2 className="w-3.5 h-3.5" />
-                <span>Gerar Mapa</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  if (confirmAction === 'clear') {
-                    engineRef.current?.clearCityToEmpty();
-                    setConfirmAction(null);
-                    showEditorToast('Terreno limpo — pronto para planejar do zero');
-                  } else {
-                    setConfirmAction('clear');
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded border text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                  confirmAction === 'clear'
-                    ? 'bg-red-700 border-red-400 text-white'
-                    : 'bg-stone-800 hover:bg-stone-700 border-stone-600 text-stone-200'
-                }`}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{confirmAction === 'clear' ? 'Confirmar Limpar?' : 'Limpar'}</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  if (confirmAction === 'reset') {
-                    engineRef.current?.resetCityToDefault();
-                    setConfirmAction(null);
-                    showEditorToast('Cidade padrão restaurada');
-                  } else {
-                    setConfirmAction('reset');
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded border text-xs font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                  confirmAction === 'reset'
-                    ? 'bg-amber-700 border-amber-400 text-white'
-                    : 'bg-stone-800 hover:bg-stone-700 border-stone-600 text-stone-200'
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{confirmAction === 'reset' ? 'Confirmar Padrão?' : 'Padrão'}</span>
-              </button>
-
-              <button
-                onClick={handleExportMap}
-                className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-semibold text-stone-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Exportar mapa JSON"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Exportar</span>
-              </button>
-
-              <button
-                onClick={() => importInputRef.current?.click()}
-                className="px-2.5 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-semibold text-stone-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Importar mapa JSON"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Importar</span>
-              </button>
-
-              <button
-                onClick={handleToggleFullscreen}
-                className="px-2 py-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-stone-200 flex items-center justify-center cursor-pointer"
-                title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia mobile'}
-              >
-                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-amber-300" /> : <Maximize2 className="w-3.5 h-3.5 text-sky-300" />}
-              </button>
-
-              <button
-                onClick={handlePlayFromEditor}
-                className="px-3.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 border border-emerald-400 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-md"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>Jogar neste Mapa</span>
-              </button>
-            </div>
-          </div>
-
-          {editorToast && (
-            <div className="fixed top-16 left-1/2 -translate-x-1/2 bg-stone-900 border border-amber-400 text-amber-200 text-xs font-semibold px-3 py-1.5 rounded shadow-lg">
-              {editorToast}
-            </div>
-          )}
-
-          {/* Left Compact Tool Strip */}
-          <div className="fixed left-2.5 top-1/2 -translate-y-1/2 flex flex-col gap-1.5 bg-stone-950/92 border border-stone-700 rounded-lg p-1.5 pointer-events-auto shadow-xl">
-            <button
-              onClick={() => engineRef.current?.setEditorTool('place')}
-              className={`w-10 h-10 rounded flex flex-col items-center justify-center border text-[9px] font-bold cursor-pointer ${
-                editorState.tool === 'place'
-                  ? 'bg-emerald-700 border-emerald-400 text-white'
-                  : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-300'
-              }`}
-              title="Colocar item selecionado"
-            >
-              <Hammer className="w-4 h-4" />
-              <span>Criar</span>
-            </button>
-
-            <button
-              onClick={() => engineRef.current?.setEditorTool('select')}
-              className={`w-10 h-10 rounded flex flex-col items-center justify-center border text-[9px] font-bold cursor-pointer ${
-                editorState.tool === 'select'
-                  ? 'bg-sky-700 border-sky-400 text-white'
-                  : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-300'
-              }`}
-              title="Selecionar e mover item"
-            >
-              <MousePointer2 className="w-4 h-4" />
-              <span>Mover</span>
-            </button>
-
-            <button
-              onClick={() => engineRef.current?.setEditorTool('erase')}
-              className={`w-10 h-10 rounded flex flex-col items-center justify-center border text-[9px] font-bold cursor-pointer ${
-                editorState.tool === 'erase'
-                  ? 'bg-red-700 border-red-400 text-white'
-                  : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-300'
-              }`}
-              title="Apagar itens"
-            >
-              <Eraser className="w-4 h-4" />
-              <span>Apagar</span>
-            </button>
-
-            <button
-              onClick={() => engineRef.current?.setEditorTool('pan')}
-              className={`w-10 h-10 rounded flex flex-col items-center justify-center border text-[9px] font-bold cursor-pointer ${
-                editorState.tool === 'pan'
-                  ? 'bg-amber-700 border-amber-400 text-white'
-                  : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-300'
-              }`}
-              title="Arrastar câmera (ou use WASD / Botão Direito para girar)"
-            >
-              <Move className="w-4 h-4" />
-              <span>Câmera</span>
-            </button>
-
-            <button
-              onClick={() => engineRef.current?.setEditorTool('zoom')}
-              className={`w-10 h-10 rounded flex flex-col items-center justify-center border text-[9px] font-bold cursor-pointer ${
-                editorState.tool === 'zoom'
-                  ? 'bg-indigo-700 border-indigo-400 text-white'
-                  : 'bg-stone-800 hover:bg-stone-700 border-stone-700 text-stone-300'
-              }`}
-              title="Modo Zoom: arraste para cima para aumentar ou para baixo para diminuir"
-            >
-              <ZoomIn className="w-4 h-4" />
-              <span>Zoom</span>
-            </button>
-
-            <div className="h-px bg-stone-700 my-0.5" />
-
-            <button
-              onClick={() => engineRef.current?.rotateEditorPreview()}
-              className="w-10 h-10 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-amber-300 flex flex-col items-center justify-center text-[9px] font-mono-hud font-bold cursor-pointer"
-              title="Girar peça 90° (R)"
-            >
-              <RotateCw className="w-4 h-4" />
-              <span>{editorState.rotationDeg}°</span>
-            </button>
-
-            <button
-              onMouseDown={() => startZoomHold(-10)}
-              onMouseUp={stopZoomHold}
-              onMouseLeave={stopZoomHold}
-              onTouchStart={(e) => {
-                e.preventDefault();
-                startZoomHold(-10);
-              }}
-              onTouchEnd={stopZoomHold}
-              onTouchCancel={stopZoomHold}
-              className="w-10 h-8 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-emerald-300 flex items-center justify-center cursor-pointer"
-              title="Aumentar Zoom (+)"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
-
-            <div className="text-[9px] font-mono-hud text-center text-stone-300 leading-none">
-              {editorState.zoomPct}%
-            </div>
-
-            <button
-              onMouseDown={() => startZoomHold(10)}
-              onMouseUp={stopZoomHold}
-              onMouseLeave={stopZoomHold}
-              onTouchStart={(e) => {
-                e.preventDefault();
-                startZoomHold(10);
-              }}
-              onTouchEnd={stopZoomHold}
-              onTouchCancel={stopZoomHold}
-              className="w-10 h-8 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-sky-300 flex items-center justify-center cursor-pointer"
-              title="Diminuir Zoom (-)"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-
-            <button
-              onClick={() => engineRef.current?.editorRotateCamera(Math.PI / 4)}
-              className="w-10 h-8 rounded bg-stone-800 hover:bg-stone-700 border border-stone-700 text-stone-200 flex items-center justify-center cursor-pointer"
-              title="Girar ângulo da câmera"
-            >
-              <Compass className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Selected Placed Item Inspector */}
-          {editorState.selectedPlacedItem && (
-            <div className="fixed right-3 bottom-44 sm:bottom-40 bg-stone-950/95 border border-amber-400/80 rounded-lg p-3 w-56 pointer-events-auto shadow-2xl">
-              <div className="text-[10px] font-mono-hud uppercase tracking-wider text-amber-300">Item Selecionado</div>
-              <div className="text-sm font-bold text-stone-100 mt-0.5 truncate">
-                {MAP_CATALOG.find((c) => c.type === editorState.selectedPlacedItem?.type)?.label ??
-                  editorState.selectedPlacedItem.type}
-              </div>
-              <div className="text-[11px] font-mono-hud text-stone-400 mt-0.5">
-                X: {Math.round(editorState.selectedPlacedItem.x)}m · Z: {Math.round(editorState.selectedPlacedItem.z)}m
-              </div>
-              <div className="flex gap-1.5 mt-2.5">
-                <button
-                  onClick={() => engineRef.current?.rotateSelectedMapItem()}
-                  className="flex-1 py-1.5 px-2 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-semibold text-stone-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <RotateCw className="w-3.5 h-3.5 text-amber-300" />
-                  Girar
-                </button>
-                <button
-                  onClick={() => engineRef.current?.deleteSelectedMapItem()}
-                  className="flex-1 py-1.5 px-2 rounded bg-red-900/80 hover:bg-red-800 border border-red-500 text-xs font-semibold text-red-100 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Apagar
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Bottom Collapsible Asset Palette Dock */}
-          <div className="fixed bottom-2.5 left-2.5 right-2.5 pointer-events-auto">
-            <div className="bg-stone-950/94 border border-stone-700 rounded-xl shadow-2xl overflow-hidden">
-              <div className="flex items-center justify-between border-b border-stone-800 px-2 py-1.5 gap-2">
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-                  {EDITOR_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      onClick={() => {
-                        setEditorCategory(cat.id);
-                        setPaletteOpen(true);
-                      }}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                        editorCategory === cat.id
-                          ? 'bg-emerald-700 text-white border border-emerald-400'
-                          : 'bg-stone-800/90 hover:bg-stone-700 text-stone-300 border border-stone-700'
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="hidden lg:inline text-[11px] text-stone-400 whitespace-nowrap">
-                    WASD mover · Botão dir. orbitar · R girar
-                  </span>
+            {/* Procedural Match Configuration */}
+            <div className="bg-stone-950/85 border border-stone-800 rounded-lg p-4 mb-4 space-y-4">
+              {/* World Seed */}
+              <div>
+                <label className="block text-[11px] font-mono-hud uppercase tracking-wider text-stone-400 mb-1.5">
+                  Semente do Mundo (Seed)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={seedInput}
+                    onChange={(e) => setSeedInput(e.target.value.toUpperCase())}
+                    onBlur={() => engineRef.current?.previewProceduralSeed(seedInput)}
+                    maxLength={24}
+                    placeholder="ZONA-4829"
+                    className="flex-1 min-w-0 bg-stone-900 border border-stone-700 focus:border-amber-400 focus:outline-none rounded-lg px-3 py-2 text-sm font-mono-hud font-bold text-amber-200 tracking-wider"
+                  />
                   <button
-                    onClick={() => setPaletteOpen((v) => !v)}
-                    className="p-1.5 rounded bg-stone-800 hover:bg-stone-700 border border-stone-600 text-stone-200 cursor-pointer"
-                    title={paletteOpen ? 'Recolher catálogo' : 'Expandir catálogo'}
+                    type="button"
+                    onClick={handleRandomizeSeed}
+                    className="px-3.5 py-2 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-xs font-semibold text-stone-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    title="Gerar nova cidade procedural agora"
                   >
-                    {paletteOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+                    <Shuffle className="w-4 h-4 text-amber-300" />
+                    <span>Aleatória</span>
                   </button>
                 </div>
               </div>
 
-              {paletteOpen && (
-                <div className="flex items-center gap-2 p-2 overflow-x-auto">
-                  {MAP_CATALOG.filter((item) => item.category === editorCategory).map((item) => {
-                    const selected =
-                      editorState.tool === 'place' && editorState.selectedCatalogType === item.type;
+              {/* Start Time */}
+              <div>
+                <div className="text-[11px] font-mono-hud uppercase tracking-wider text-stone-400 mb-1.5">
+                  Horário Inicial
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'sunset' as StartTimePreset, label: 'Pôr do Sol', icon: <Flame className="w-3.5 h-3.5 text-amber-400" /> },
+                    { id: 'day' as StartTimePreset, label: 'Dia (07h)', icon: <Sun className="w-3.5 h-3.5 text-yellow-300" /> },
+                    { id: 'night' as StartTimePreset, label: 'Noite', icon: <Moon className="w-3.5 h-3.5 text-indigo-300" /> },
+                  ].map((opt) => {
+                    const active = startTime === opt.id;
                     return (
                       <button
-                        key={item.type}
-                        onClick={() => engineRef.current?.setSelectedCatalogType(item.type)}
-                        className={`shrink-0 px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer min-w-[118px] ${
-                          selected
-                            ? 'bg-emerald-900/70 border-emerald-400 text-white'
-                            : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-200'
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setStartTime(opt.id);
+                          engineRef.current?.previewStartTime(opt.id);
+                        }}
+                        className={`py-2 px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-900/50 border-amber-400 text-amber-100'
+                            : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-300'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-3 h-3 rounded-sm border border-white/40 shrink-0"
-                            style={{ backgroundColor: item.color }}
-                          />
-                          <span className="text-xs font-semibold whitespace-nowrap">{item.label}</span>
-                        </div>
-                        <div className="text-[10px] font-mono-hud text-stone-400 mt-1 whitespace-nowrap">
-                          {item.w}×{item.d}m {item.paintable ? '· Pintável' : ''}
-                        </div>
+                        {opt.icon}
+                        <span>{opt.label}</span>
                       </button>
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Difficulty */}
+              <div>
+                <div className="text-[11px] font-mono-hud uppercase tracking-wider text-stone-400 mb-1.5">
+                  Dificuldade
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['normal', 'hard', 'nightmare'] as DifficultyMode[]).map((mode) => {
+                    const active = difficulty === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setDifficulty(mode)}
+                        className={`py-2 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? mode === 'nightmare'
+                              ? 'bg-red-900/60 border-red-400 text-red-100'
+                              : mode === 'hard'
+                                ? 'bg-orange-900/55 border-orange-400 text-orange-100'
+                                : 'bg-emerald-900/55 border-emerald-400 text-emerald-100'
+                            : 'bg-stone-900 hover:bg-stone-800 border-stone-700 text-stone-300'
+                        }`}
+                      >
+                        {DIFFICULTY_INFO[mode].label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-stone-400 mt-1.5 leading-snug">
+                  {DIFFICULTY_INFO[difficulty].summary}
+                </p>
+              </div>
+            </div>
+
+            {/* Collapsible Controls & Survival Guide */}
+            <div className="mb-5">
+              <button
+                type="button"
+                onClick={() => setShowGuide((v) => !v)}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-stone-950/70 hover:bg-stone-800/80 border border-stone-800 text-xs font-semibold text-stone-200 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <BookOpen className="w-3.5 h-3.5 text-amber-300" />
+                  Guia Rápido e Controles
+                </span>
+                {showGuide ? <ChevronUp className="w-4 h-4 text-stone-400" /> : <ChevronDown className="w-4 h-4 text-stone-400" />}
+              </button>
+              {showGuide && (
+                <div className="mt-2 bg-stone-950/85 border border-stone-800 rounded-lg p-3.5 text-xs text-stone-300 space-y-1.5">
+                  <div>· [E] ou botão na tela: pegar itens, chaves, abrir portas, cofres e descansar em fogueiras.</div>
+                  <div>· [1-4]: alternar entre M4, Escopeta 12G, Rifle e Pé de Cabra (arromba portas).</div>
+                  <div>· PC: WASD mover · Click atirar · R recarregar · B/I mochila · V empurrar · G granada · F lanterna · Q mirar · H voar.</div>
+                </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={handleStartGame}
+              className="w-full py-3.5 px-5 rounded-lg bg-red-700 hover:bg-red-600 border border-red-400 text-white font-display font-bold text-base tracking-wide transition-colors cursor-pointer flex items-center justify-center gap-2 shadow-lg"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Iniciar Partida</span>
+            </button>
           </div>
         </div>
       )}
@@ -1888,8 +1521,11 @@ export default function App() {
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-red-950/85 p-4">
           <div className="bg-stone-900 border-2 border-red-600 rounded-xl max-w-md w-full p-6 text-center shadow-2xl">
             <Skull className="w-10 h-10 text-red-500 mx-auto mb-2" />
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-red-400 mb-2">Você Não Sobreviveu</h2>
-            <p className="text-stone-300 text-sm mb-6">{gameOverInfo.reason}</p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-red-400 mb-1.5">Você Não Sobreviveu</h2>
+            <p className="text-stone-300 text-sm mb-1">{gameOverInfo.reason}</p>
+            <div className="text-[11px] font-mono-hud text-stone-400 mb-5">
+              Seed: {seedInput} · {DIFFICULTY_INFO[difficulty].label}
+            </div>
 
             <div className="grid grid-cols-2 gap-3 mb-6 font-mono-hud">
               <div className="bg-stone-950 border border-stone-800 rounded-lg p-3">
@@ -1902,12 +1538,23 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              onClick={handleStartGame}
-              className="w-full py-3.5 px-6 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-400 text-white font-display font-bold text-base cursor-pointer"
-            >
-              Renascer na Cidade
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={handleRestartWithNewSeed}
+                className="w-full py-3.5 px-6 rounded-lg bg-emerald-700 hover:bg-emerald-600 border border-emerald-400 text-white font-display font-bold text-base cursor-pointer flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Nova Partida (Nova Seed)</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleReturnToMenu}
+                className="w-full py-2.5 px-6 rounded-lg bg-stone-800 hover:bg-stone-700 border border-stone-600 text-stone-200 font-semibold text-sm cursor-pointer"
+              >
+                Menu Principal
+              </button>
+            </div>
           </div>
         </div>
       )}

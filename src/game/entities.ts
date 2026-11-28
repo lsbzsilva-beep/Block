@@ -18,11 +18,10 @@ export interface WeaponRefs {
   rifleGroup: THREE.Group;
   crowbarGroup: THREE.Group;
   muzzleFlashMesh: THREE.Group;
-  muzzlePointLight: THREE.PointLight;
   boltMesh: THREE.Mesh;
   tacticalFlashlight: THREE.SpotLight;
   flashlightTarget: THREE.Object3D;
-  flashlightLensMat: THREE.MeshStandardMaterial;
+  flashlightLensMat: THREE.MeshLambertMaterial;
   setActiveWeapon: (id: WeaponId) => void;
 }
 
@@ -44,17 +43,17 @@ export function buildFirstPersonWeapon(camera: THREE.PerspectiveCamera, _Materia
   crowbarGroup.visible = false;
   weaponMeshGroup.add(m4Group, shotgunGroup, rifleGroup, crowbarGroup);
 
-  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x14181f, metalness: 0.78, roughness: 0.36 });
-  const gunMetal = new THREE.MeshStandardMaterial({ color: 0x262c36, metalness: 0.82, roughness: 0.30 });
-  const tanPolymer = new THREE.MeshStandardMaterial({ color: 0x735638, metalness: 0.1, roughness: 0.68 });
-  const woodStockMat = new THREE.MeshStandardMaterial({ color: 0x6b3e22, metalness: 0.06, roughness: 0.78 });
-  const crowbarRedMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, metalness: 0.45, roughness: 0.48 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0x9aa3b0, metalness: 0.9, roughness: 0.22 });
+  const darkMetal = new THREE.MeshLambertMaterial({ color: 0x181e27 });
+  const gunMetal = new THREE.MeshLambertMaterial({ color: 0x2c3340 });
+  const tanPolymer = new THREE.MeshLambertMaterial({ color: 0x735638 });
+  const woodStockMat = new THREE.MeshLambertMaterial({ color: 0x6b3e22 });
+  const crowbarRedMat = new THREE.MeshLambertMaterial({ color: 0xb91c1c });
+  const chromeMat = new THREE.MeshLambertMaterial({ color: 0x9aa3b0 });
   const redDotGlass = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32 });
   const redDotReticle = new THREE.MeshBasicMaterial({ color: 0xef4444 });
   const laserGlow = new THREE.MeshBasicMaterial({ color: 0x22c55e });
-  const gloveMat = new THREE.MeshStandardMaterial({ color: 0x1e1a19, roughness: 0.84 });
-  const sleeveMat = new THREE.MeshStandardMaterial({ color: 0x8a5d3b, roughness: 0.88 });
+  const gloveMat = new THREE.MeshLambertMaterial({ color: 0x1e1a19 });
+  const sleeveMat = new THREE.MeshLambertMaterial({ color: 0x8a5d3b });
 
   // Arms & Tactical Flashlight stay on weaponMeshGroup so all weapons share them
   const rightHand = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.095, 0.11), gloveMat);
@@ -74,12 +73,10 @@ export function buildFirstPersonWeapon(camera: THREE.PerspectiveCamera, _Materia
 
   const flashlightBody = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.038, 0.13), gunMetal);
   flashlightBody.position.set(-0.064, 0.02, -0.28);
-  const flashlightLensMat = new THREE.MeshStandardMaterial({
+  const flashlightLensMat = new THREE.MeshLambertMaterial({
     color: 0x64748b,
     emissive: 0xfef08a,
     emissiveIntensity: 0,
-    roughness: 0.28,
-    envMapIntensity: 0.2,
   });
   const flashlightLens = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.01), flashlightLensMat);
   flashlightLens.position.set(-0.064, 0.02, -0.346);
@@ -240,10 +237,6 @@ export function buildFirstPersonWeapon(camera: THREE.PerspectiveCamera, _Materia
   muzzleFlashMesh.visible = false;
   weaponMeshGroup.add(muzzleFlashMesh);
 
-  const muzzlePointLight = new THREE.PointLight(0xfbbf24, 0, 18);
-  muzzlePointLight.position.set(0, 0.05, -0.85);
-  weaponMeshGroup.add(muzzlePointLight);
-
   const setActiveWeapon = (id: WeaponId) => {
     m4Group.visible = id === 'm4';
     shotgunGroup.visible = id === 'shotgun';
@@ -271,7 +264,6 @@ export function buildFirstPersonWeapon(camera: THREE.PerspectiveCamera, _Materia
     rifleGroup,
     crowbarGroup,
     muzzleFlashMesh,
-    muzzlePointLight,
     boltMesh,
     tacticalFlashlight,
     flashlightTarget,
@@ -289,18 +281,17 @@ const ZOMBIE_HITBOX_MAT = new THREE.MeshBasicMaterial({
 const ZOMBIE_HEAD_HIT_GEO = new THREE.BoxGeometry(0.84, 0.74, 0.84);
 const ZOMBIE_BODY_HIT_GEO = new THREE.BoxGeometry(0.98, 1.38, 0.78);
 
-const HAT_RIOT_MAT = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.45, roughness: 0.42 });
-const HAT_PAD_MAT = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.4, roughness: 0.48 });
-const HAT_CYST_MAT = new THREE.MeshStandardMaterial({
+const HAT_RIOT_MAT = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+const HAT_PAD_MAT = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+const HAT_CYST_MAT = new THREE.MeshLambertMaterial({
   color: 0x84cc16,
   emissive: 0x65a30d,
   emissiveIntensity: 1.4,
-  roughness: 0.35,
 });
-const HAT_POLICE_MAT = new THREE.MeshStandardMaterial({ color: 0x172554, roughness: 0.58 });
-const HAT_BADGE_MAT = new THREE.MeshStandardMaterial({ color: 0xfacc15, metalness: 0.7, roughness: 0.3 });
-const HAT_HARDHAT_MAT = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.42, metalness: 0.15 });
-const HAT_MASK_MAT = new THREE.MeshStandardMaterial({ color: 0xbae6fd, roughness: 0.72 });
+const HAT_POLICE_MAT = new THREE.MeshLambertMaterial({ color: 0x172554 });
+const HAT_BADGE_MAT = new THREE.MeshLambertMaterial({ color: 0xfacc15 });
+const HAT_HARDHAT_MAT = new THREE.MeshLambertMaterial({ color: 0xeab308 });
+const HAT_MASK_MAT = new THREE.MeshLambertMaterial({ color: 0xbae6fd });
 
 export function createZombieRig(
   zClass: ZombieClass,
@@ -317,7 +308,6 @@ export function createZombieRig(
 
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.55), appearance.headMats);
   head.position.set(0, 1.70, 0);
-  head.castShadow = !isSoftwareGl;
   root.add(head);
 
   if (zClass === 'runner') {
@@ -373,7 +363,6 @@ export function createZombieRig(
   const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), appearance.skinMat);
   leftArm.position.set(0, -0.28, 0.25);
   leftArm.rotation.x = -Math.PI / 2.1;
-  leftArm.castShadow = !isSoftwareGl;
   leftArmPivot.add(leftArm);
   root.add(leftArmPivot);
 
@@ -382,7 +371,6 @@ export function createZombieRig(
   const rightArm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.72, 0.24), appearance.skinMat);
   rightArm.position.set(0, -0.28, 0.25);
   rightArm.rotation.x = -Math.PI / 2.1;
-  rightArm.castShadow = !isSoftwareGl;
   rightArmPivot.add(rightArm);
   root.add(rightArmPivot);
 
@@ -390,7 +378,6 @@ export function createZombieRig(
   leftLegPivot.position.set(-0.16, 0.68, 0);
   const leftLeg = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.68, 0.26), appearance.pantsMat);
   leftLeg.position.set(0, -0.34, 0);
-  leftLeg.castShadow = !isSoftwareGl;
   leftLegPivot.add(leftLeg);
   root.add(leftLegPivot);
 
@@ -398,7 +385,6 @@ export function createZombieRig(
   rightLegPivot.position.set(0.16, 0.68, 0);
   const rightLeg = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.68, 0.26), appearance.pantsMat);
   rightLeg.position.set(0, -0.34, 0);
-  rightLeg.castShadow = !isSoftwareGl;
   rightLegPivot.add(rightLeg);
   root.add(rightLegPivot);
 
@@ -416,56 +402,45 @@ export function createZombieRig(
 }
 
 const LOOT_SHARED = {
-  darkSteel: new THREE.MeshStandardMaterial({ color: 0x1e242c, metalness: 0.65, roughness: 0.42 }),
-  brightSteel: new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.78, roughness: 0.32 }),
-  brassMat: new THREE.MeshStandardMaterial({ color: 0xd4a72c, metalness: 0.72, roughness: 0.35 }),
-  caseMat: new THREE.MeshStandardMaterial({
+  darkSteel: new THREE.MeshLambertMaterial({ color: 0x1e242c }),
+  brightSteel: new THREE.MeshLambertMaterial({ color: 0x94a3b8 }),
+  brassMat: new THREE.MeshLambertMaterial({ color: 0xd4a72c }),
+  caseMat: new THREE.MeshLambertMaterial({
     color: 0xd9dee6,
     emissive: 0xb53737,
     emissiveIntensity: 0.08,
-    roughness: 0.55,
-    metalness: 0.12,
   }),
-  crossMat: new THREE.MeshStandardMaterial({
+  crossMat: new THREE.MeshLambertMaterial({
     color: 0xb91c1c,
     emissive: 0x7f1d1d,
     emissiveIntensity: 0.16,
-    roughness: 0.45,
   }),
-  ammoGreen: new THREE.MeshStandardMaterial({
+  ammoGreen: new THREE.MeshLambertMaterial({
     color: 0x4b5d33,
     emissive: 0x3b4a26,
     emissiveIntensity: 0.1,
-    roughness: 0.65,
-    metalness: 0.32,
   }),
-  canMat: new THREE.MeshStandardMaterial({
+  canMat: new THREE.MeshLambertMaterial({
     color: 0xc2652a,
     emissive: 0x7c2d12,
     emissiveIntensity: 0.12,
-    roughness: 0.58,
-    metalness: 0.22,
   }),
-  rationMat: new THREE.MeshStandardMaterial({ color: 0x785538, roughness: 0.85 }),
-  bottleMat: new THREE.MeshStandardMaterial({
+  rationMat: new THREE.MeshLambertMaterial({ color: 0x785538 }),
+  bottleMat: new THREE.MeshLambertMaterial({
     color: 0x2b7cb3,
     emissive: 0x1e4e79,
     emissiveIntensity: 0.16,
-    roughness: 0.25,
-    metalness: 0.1,
     transparent: true,
     opacity: 0.88,
   }),
-  labelMat: new THREE.MeshStandardMaterial({ color: 0xdbeafe, roughness: 0.65 }),
-  capMat: new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.45 }),
-  rustMat: new THREE.MeshStandardMaterial({ color: 0x734932, roughness: 0.8, metalness: 0.45 }),
-  copperMat: new THREE.MeshStandardMaterial({ color: 0xb86f38, roughness: 0.45, metalness: 0.72 }),
-  oliveBody: new THREE.MeshStandardMaterial({
+  labelMat: new THREE.MeshLambertMaterial({ color: 0xdbeafe }),
+  capMat: new THREE.MeshLambertMaterial({ color: 0x1d4ed8 }),
+  rustMat: new THREE.MeshLambertMaterial({ color: 0x734932 }),
+  copperMat: new THREE.MeshLambertMaterial({ color: 0xb86f38 }),
+  oliveBody: new THREE.MeshLambertMaterial({
     color: 0x4b6b2b,
     emissive: 0x2f451a,
     emissiveIntensity: 0.12,
-    roughness: 0.65,
-    metalness: 0.25,
   }),
   geo: {
     medBody: new THREE.BoxGeometry(0.46, 0.28, 0.36),
@@ -586,15 +561,15 @@ export function createLootMesh(type: LootType): THREE.Group {
 }
 
 const PICKUP_MATS = {
-  darkSteel: new THREE.MeshStandardMaterial({ color: 0x1e242c, metalness: 0.72, roughness: 0.38 }),
-  wood: new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.78 }),
-  crowbarRed: new THREE.MeshStandardMaterial({ color: 0xb91c1c, metalness: 0.45, roughness: 0.48 }),
-  chrome: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.85, roughness: 0.25 }),
-  goldKey: new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x854d0e, emissiveIntensity: 0.35, metalness: 0.78, roughness: 0.28 }),
-  blueKey: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0369a1, emissiveIntensity: 0.38, metalness: 0.65, roughness: 0.3 }),
-  greenKey: new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x166534, emissiveIntensity: 0.38, metalness: 0.45, roughness: 0.35 }),
-  stoneRing: new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.94 }),
-  charredLog: new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 }),
+  darkSteel: new THREE.MeshLambertMaterial({ color: 0x1e242c }),
+  wood: new THREE.MeshLambertMaterial({ color: 0x7c4a26 }),
+  crowbarRed: new THREE.MeshLambertMaterial({ color: 0xb91c1c }),
+  chrome: new THREE.MeshLambertMaterial({ color: 0xcbd5e1 }),
+  goldKey: new THREE.MeshLambertMaterial({ color: 0xfacc15, emissive: 0x854d0e, emissiveIntensity: 0.35 }),
+  blueKey: new THREE.MeshLambertMaterial({ color: 0x38bdf8, emissive: 0x0369a1, emissiveIntensity: 0.38 }),
+  greenKey: new THREE.MeshLambertMaterial({ color: 0x4ade80, emissive: 0x166534, emissiveIntensity: 0.38 }),
+  stoneRing: new THREE.MeshLambertMaterial({ color: 0x57534e }),
+  charredLog: new THREE.MeshLambertMaterial({ color: 0x451a03 }),
 };
 
 export function createWorldWeaponMesh(id: WeaponId): THREE.Group {
@@ -686,16 +661,16 @@ export interface AnimalRigResult {
 }
 
 const ANIMAL_MATS = {
-  deerFur: new THREE.MeshStandardMaterial({ color: 0x9c6638, roughness: 0.90 }),
-  deerBelly: new THREE.MeshStandardMaterial({ color: 0xd8c3a2, roughness: 0.92 }),
-  deerAntler: new THREE.MeshStandardMaterial({ color: 0x4f3d2c, roughness: 0.85 }),
-  foxFur: new THREE.MeshStandardMaterial({ color: 0xd96b27, roughness: 0.88 }),
-  foxBelly: new THREE.MeshStandardMaterial({ color: 0xf3e8d8, roughness: 0.90 }),
-  darkFur: new THREE.MeshStandardMaterial({ color: 0x1e1917, roughness: 0.85 }),
-  rabbitFur: new THREE.MeshStandardMaterial({ color: 0xa89b8c, roughness: 0.92 }),
-  birdFeather: new THREE.MeshStandardMaterial({ color: 0x5d4430, roughness: 0.84 }),
-  birdWing: new THREE.MeshStandardMaterial({ color: 0x3f2d20, roughness: 0.86 }),
-  birdBeak: new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.65 }),
+  deerFur: new THREE.MeshLambertMaterial({ color: 0x9c6638 }),
+  deerBelly: new THREE.MeshLambertMaterial({ color: 0xd8c3a2 }),
+  deerAntler: new THREE.MeshLambertMaterial({ color: 0x4f3d2c }),
+  foxFur: new THREE.MeshLambertMaterial({ color: 0xd96b27 }),
+  foxBelly: new THREE.MeshLambertMaterial({ color: 0xf3e8d8 }),
+  darkFur: new THREE.MeshLambertMaterial({ color: 0x1e1917 }),
+  rabbitFur: new THREE.MeshLambertMaterial({ color: 0xa89b8c }),
+  birdFeather: new THREE.MeshLambertMaterial({ color: 0x5d4430 }),
+  birdWing: new THREE.MeshLambertMaterial({ color: 0x3f2d20 }),
+  birdBeak: new THREE.MeshLambertMaterial({ color: 0xeab308 }),
 };
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
@@ -721,10 +696,10 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
 
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.98, 0.46);
-    const neck = makeScaledBox(0.24, 0.46, 0.24, ANIMAL_MATS.deerFur, cast);
+    const neck = makeScaledBox(0.24, 0.46, 0.24, ANIMAL_MATS.deerFur, false);
     neck.position.set(0, 0.20, 0.08);
     neck.rotation.x = 0.26;
-    const head = makeScaledBox(0.26, 0.24, 0.34, ANIMAL_MATS.deerFur, cast);
+    const head = makeScaledBox(0.26, 0.24, 0.34, ANIMAL_MATS.deerFur, false);
     head.position.set(0, 0.45, 0.18);
     const snout = makeScaledBox(0.16, 0.14, 0.18, ANIMAL_MATS.deerBelly, false);
     snout.position.set(0, 0.41, 0.36);
@@ -741,7 +716,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
     earR.position.x = 0.15;
     earR.rotation.z = -0.35;
     // Antlers
-    const antL = makeScaledBox(0.045, 0.30, 0.045, ANIMAL_MATS.deerAntler, cast);
+    const antL = makeScaledBox(0.045, 0.30, 0.045, ANIMAL_MATS.deerAntler, false);
     antL.position.set(-0.08, 0.70, 0.14);
     antL.rotation.z = 0.24;
     const antLTip = makeScaledBox(0.04, 0.16, 0.04, ANIMAL_MATS.deerAntler, false);
@@ -772,7 +747,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
     legCoords.forEach(([lx, lz]) => {
       const lp = new THREE.Group();
       lp.position.set(lx, 0.62, lz);
-      const leg = makeScaledBox(0.12, 0.54, 0.12, ANIMAL_MATS.deerFur, cast);
+      const leg = makeScaledBox(0.12, 0.54, 0.12, ANIMAL_MATS.deerFur, false);
       leg.position.y = -0.27;
       const hoof = makeScaledBox(0.13, 0.08, 0.13, ANIMAL_MATS.darkFur, false);
       hoof.position.y = -0.58;
@@ -793,7 +768,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
 
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.48, 0.30);
-    const head = makeScaledBox(0.26, 0.22, 0.26, ANIMAL_MATS.foxFur, cast);
+    const head = makeScaledBox(0.26, 0.22, 0.26, ANIMAL_MATS.foxFur, false);
     head.position.set(0, 0.05, 0.10);
     const snout = makeScaledBox(0.14, 0.11, 0.18, ANIMAL_MATS.foxFur, false);
     snout.position.set(0, 0.0, 0.26);
@@ -812,7 +787,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
 
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, 0.44, -0.32);
-    const tailBase = makeScaledBox(0.16, 0.16, 0.38, ANIMAL_MATS.foxFur, cast);
+    const tailBase = makeScaledBox(0.16, 0.16, 0.38, ANIMAL_MATS.foxFur, false);
     tailBase.position.set(0, 0.02, -0.18);
     const tailTip = makeScaledBox(0.15, 0.15, 0.16, ANIMAL_MATS.foxBelly, false);
     tailTip.position.set(0, 0.02, -0.44);
@@ -828,7 +803,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
     legCoords.forEach(([lx, lz]) => {
       const lp = new THREE.Group();
       lp.position.set(lx, 0.28, lz);
-      const leg = makeScaledBox(0.08, 0.20, 0.08, ANIMAL_MATS.foxFur, cast);
+      const leg = makeScaledBox(0.08, 0.20, 0.08, ANIMAL_MATS.foxFur, false);
       leg.position.y = -0.10;
       const paw = makeScaledBox(0.085, 0.08, 0.09, ANIMAL_MATS.darkFur, false);
       paw.position.y = -0.24;
@@ -849,7 +824,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
 
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.24, 0.15);
-    const head = makeScaledBox(0.18, 0.16, 0.18, ANIMAL_MATS.rabbitFur, cast);
+    const head = makeScaledBox(0.18, 0.16, 0.18, ANIMAL_MATS.rabbitFur, false);
     head.position.set(0, 0.04, 0.06);
     const earL = makeScaledBox(0.05, 0.18, 0.05, ANIMAL_MATS.rabbitFur, false);
     earL.position.set(-0.05, 0.20, 0.02);
@@ -881,7 +856,7 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
   }
 
   // Woodland hawk / bird
-  const body = makeScaledBox(0.22, 0.16, 0.44, ANIMAL_MATS.birdFeather, cast);
+  const body = makeScaledBox(0.22, 0.16, 0.44, ANIMAL_MATS.birdFeather, false);
   const head = makeScaledBox(0.15, 0.14, 0.16, ANIMAL_MATS.birdFeather, false);
   head.position.set(0, 0.04, 0.26);
   const beak = makeScaledBox(0.06, 0.05, 0.10, ANIMAL_MATS.birdBeak, false);
@@ -891,13 +866,13 @@ export function createAnimalRig(species: AnimalSpecies, isSoftwareGl: boolean): 
 
   const leftWingPivot = new THREE.Group();
   leftWingPivot.position.set(-0.11, 0.04, 0.02);
-  const wingL = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, cast);
+  const wingL = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, false);
   wingL.position.set(-0.28, 0, -0.02);
   leftWingPivot.add(wingL);
 
   const rightWingPivot = new THREE.Group();
   rightWingPivot.position.set(0.11, 0.04, 0.02);
-  const wingR = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, cast);
+  const wingR = makeScaledBox(0.56, 0.04, 0.26, ANIMAL_MATS.birdWing, false);
   wingR.position.set(0.28, 0, -0.02);
   rightWingPivot.add(wingR);
 

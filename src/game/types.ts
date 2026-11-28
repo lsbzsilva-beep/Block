@@ -287,13 +287,14 @@ export interface MinimapRoad {
   kind: 'road' | 'sidewalk' | 'creek' | 'trail';
 }
 
-export type MapItemCategory =
-  | 'roads'
-  | 'buildings'
-  | 'services'
-  | 'vehicles'
-  | 'signs'
-  | 'nature';
+export type StartTimePreset = 'sunset' | 'day' | 'night';
+export type DifficultyMode = 'normal' | 'hard' | 'nightmare';
+
+export interface MatchStartConfig {
+  seed: string;
+  startTime: StartTimePreset;
+  difficulty: DifficultyMode;
+}
 
 export type MapItemType =
   | 'asphalt_6'
@@ -325,6 +326,13 @@ export type MapItemType =
   | 'police_station'
   | 'supermarket'
   | 'gas_station'
+  | 'fire_station'
+  | 'bank'
+  | 'pharmacy'
+  | 'school'
+  | 'warehouse'
+  | 'diner'
+  | 'motel'
   | 'military_camp'
   | 'military_checkpoint'
   | 'quarantine_zone'
@@ -382,7 +390,7 @@ export interface PlacedMapItem {
 
 export interface MapCatalogItem {
   type: MapItemType;
-  category: MapItemCategory;
+  category: string;
   label: string;
   w: number;
   h: number;
@@ -423,6 +431,13 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'police_station', category: 'services', label: 'Delegacia', w: 14, h: 6.2, d: 12, defaultSnap: 2, color: '#2563eb' },
   { type: 'supermarket', category: 'services', label: 'Supermercado', w: 16, h: 6.4, d: 12, defaultSnap: 2, color: '#10b981' },
   { type: 'gas_station', category: 'services', label: 'Posto de Gasolina', w: 14, h: 4.8, d: 12, defaultSnap: 2, color: '#f97316' },
+  { type: 'fire_station', category: 'services', label: 'Bombeiros', w: 16, h: 8.6, d: 14, defaultSnap: 2, color: '#dc2626' },
+  { type: 'bank', category: 'services', label: 'Banco Central', w: 16, h: 8.4, d: 14, defaultSnap: 2, color: '#eab308' },
+  { type: 'pharmacy', category: 'services', label: 'Farmácia', w: 12, h: 4.8, d: 10, defaultSnap: 2, color: '#22c55e' },
+  { type: 'school', category: 'services', label: 'Escola', w: 16, h: 8.6, d: 14, defaultSnap: 2, color: '#f59e0b' },
+  { type: 'warehouse', category: 'buildings', label: 'Galpão Industrial', w: 16, h: 7.4, d: 14, defaultSnap: 2, color: '#78716c' },
+  { type: 'diner', category: 'services', label: 'Lanchonete', w: 12, h: 4.8, d: 10, defaultSnap: 2, color: '#fb7185' },
+  { type: 'motel', category: 'buildings', label: 'Motel 2 Andares', w: 16, h: 8.4, d: 12, defaultSnap: 2, color: '#0ea5e9' },
   { type: 'military_camp', category: 'services', label: 'Base Militar', w: 14, h: 4.2, d: 12, defaultSnap: 2, color: '#4d7c0f' },
   { type: 'military_checkpoint', category: 'services', label: 'Bloqueio Militar', w: 12, h: 4.5, d: 8, defaultSnap: 2, color: '#65a30d' },
   { type: 'quarantine_zone', category: 'services', label: 'Zona Quarentena', w: 18, h: 5.0, d: 16, defaultSnap: 2, color: '#eab308' },
@@ -472,21 +487,6 @@ export const MAP_CATALOG: MapCatalogItem[] = [
   { type: 'campfire', category: 'nature', label: 'Fogueira Abrigo', w: 1.4, h: 0.9, d: 1.4, defaultSnap: 1, color: '#fb923c' },
   { type: 'loot_crate', category: 'nature', label: 'Caixa Suprimentos', w: 1.0, h: 1.0, d: 1.0, defaultSnap: 1, color: '#facc15' },
 ];
-
-export type EditorTool = 'place' | 'select' | 'erase' | 'pan' | 'zoom';
-
-export interface EditorStateSnapshot {
-  active: boolean;
-  tool: EditorTool;
-  selectedCatalogType: MapItemType;
-  rotationDeg: number;
-  gridSnap: number; // 0 = livre, 1, 2, 6
-  itemCount: number;
-  canUndo: boolean;
-  selectedPlacedItem: PlacedMapItem | null;
-  hoverCoord: { x: number; z: number } | null;
-  zoomPct: number;
-}
 
 export interface HudSnapshot {
   hp: number;
