@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { ChunkBiome } from './terrain';
 
 export interface AABB {
   minX: number;
@@ -153,12 +154,45 @@ export interface UndergroundZone {
 }
 
 export interface AlarmZone {
+  id?: string;
   x: number;
   y: number;
   z: number;
   radius: number;
   label: string;
   triggered: boolean;
+}
+
+export interface ChunkSavedState {
+  lootedIds: Set<string>;
+  openedDoorIds: Set<string>;
+  unlockedDoorIds: Set<string>;
+  explodedBarrelIds: Set<string>;
+  collectedLootIds: Set<string>;
+  triggeredAlarmIds: Set<string>;
+}
+
+export interface BuiltWorldChunk {
+  cx: number;
+  cz: number;
+  key: string;
+  biome: ChunkBiome;
+  group: THREE.Group;
+  colliders: AABB[];
+  interactables: WorldInteractable[];
+  explosiveBarrels: ExplosiveBarrel[];
+  lightAnchors: LightSourceAnchor[];
+  smokeAnchors: Array<{ x: number; y: number; z: number; kind?: 'smoke' | 'mist' }>;
+  lootSpawns: Array<{ id: string; x: number; y: number; z: number; type: LootType }>;
+  alarmZones: Array<AlarmZone & { id: string }>;
+  undergroundZones: UndergroundZone[];
+  minimapBuildings: MinimapBuilding[];
+  minimapRoads: MinimapRoad[];
+  minimapMarkers: MinimapMarker[];
+  animalSpawns: Array<{ species: AnimalSpecies; x: number; y: number; z: number; angle: number }>;
+  beaconLight: THREE.Mesh | null;
+  workbenchPos: THREE.Vector3 | null;
+  dispose: () => void;
 }
 
 export interface MinimapMarker {

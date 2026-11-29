@@ -11,6 +11,8 @@ import {
   type AlarmZone,
   type AnimalEntity,
   type BannerMessage,
+  type BuiltWorldChunk,
+  type ChunkSavedState,
   type DifficultyMode,
   type ExplosiveBarrel,
   type HudSnapshot,
@@ -21,7 +23,6 @@ import {
   type MinimapBuilding,
   type MinimapMarker,
   type MinimapRoad,
-  type PlacedMapItem,
   type StartTimePreset,
   type ThrownGrenade,
   type ToxicProjectile,
@@ -32,22 +33,21 @@ import {
   type ZombieEntity,
 } from './types';
 import {
+  CHUNK_SIZE,
   CITY_HALF_SIZE,
+  configureProceduralTerrain,
   CREEK_WATER_Y,
-  extractFlatPads,
+  getChunkBiome,
   getCreekDistance,
   getCreekInfo,
+  getForestBlend,
   getTerrainHeight,
-  getWaterfallPondPos,
   hashSeedString,
   MAP_HALF_SIZE,
   WORLD_BOUND,
-  type FlatPad,
 } from './terrain';
 import {
-  buildPostApocalypticWorld,
-  generateProceduralCityItems,
-  type LootSpawnPoint,
+  buildWorldChunk,
   type SmokeAnchor,
 } from './world';
 
@@ -63,6 +63,8 @@ export interface GameCallbacks {
 }
 
 interface WorldLootItem {
+  id?: string;
+  chunkKey?: string;
   mesh: THREE.Group;
   baseY: number;
   type: LootType;
@@ -142,8 +144,11 @@ export class GameEngine {
 
   private materials!: MaterialBank;
   private zombieAppearances!: Record<ZombieClass, ZombieAppearance[]>;
-  private worldGroup!: THREE.Group;
-  private currentMapItems: PlacedMapItem[] = [];
+  private worldRootGroup = new THREE.Group();
+  private activeChunks = new Map<string, BuiltWorldChunk>();
+  private chunkSavedStates = new Map<string, ChunkSavedState>();
+  private chunkAnimals = new Map<string, AnimalEntity[]>();
+  private nextAnimalId = 1;
   private colliders: AABB[] = [];
   private interactables: WorldInteractable[] = [];
   private spatialCells = new Map<number, AABB[]>();
@@ -159,17 +164,16 @@ export class GameEngine {
   private undergroundZones: UndergroundZone[] = [];
   private alarmZones: AlarmZone[] = [];
   private minimapStaticCanvas: HTMLCanvasElement | null = null;
-  private minimapStaticHalfPx = 166;
+  private minimapStaticHalfPx = 180;
   private skyDome!: THREE.Mesh;
-  private minimapStaticScale = 0.32;
-  private flatPads: FlatPad[] = [];
-  private streamChunks: THREE.Object3D[] = [];
+  private minimapStaticScale = 0.45;
+  private minimapCacheCenterX = 999999;
+  private minimapCacheCenterZ = 999999;
   private lastStreamCamX = 99999;
   private lastStreamCamZ = 99999;
   private lastStreamMode = '';
   private animalGroup = new THREE.Group();
   private animals: AnimalEntity[] = [];
-  private lootSpawns: LootSpawnPoint[] = [];
   private workbenchPos = new THREE.Vector3(-4, 0, -4);
   private weapon!: WeaponRefs;
   private zombieTargets: THREE.Object3D[] = [];
@@ -313,10 +317,11 @@ export class GameEngine {
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.08;
     const initW = Math.max(1, container.clientWidth || window.innerWidth || 1);
     const initH = Math.max(1, container.clientHeight || window.innerHeight || 1);
-    this.renderer.setPixelRatio(1);
+    const targetDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(initW, initH);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -378,7 +383,7 @@ export class GameEngine {
     this.sunLight = new THREE.DirectionalLight(0xfff9e8, 1.85);
     this.sunLight.position.set(35, 75, -55);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    const shadowMapSize = 768;
+    const shadowMapSize = this.isSoftwareGl ? 512 : 1024;
     this.sunLight.shadow.mapSize.width = shadowMapSize;
     this.sunLight.shadow.mapSize.height = shadowMapSize;
     this.sunLight.shadow.camera.near = 8;
@@ -402,9 +407,9 @@ export class GameEngine {
     this.materials = bank.materials;
     this.zombieAppearances = bank.zombieAppearances;
 
-    this.currentMapItems = generateProceduralCityItems(this.currentSeedNum);
+    this.scene.add(this.worldRootGroup);
     this.scene.add(this.animalGroup);
-    this.rebuildWorld(this.currentMapItems);
+    this.resetWorldForSeed(this.currentSeedNum);
 
     this.weapon = buildFirstPersonWeapon(this.camera, this.materials);
 
@@ -414,96 +419,138 @@ export class GameEngine {
     this.startLoop();
   }
 
-  private rebuildWorld(items: PlacedMapItem[]): void {
-    if (this.worldGroup) {
-      const disposedGeos = new Set<THREE.BufferGeometry>();
-      const disposedMats = new Set<THREE.Material>();
-      this.scene.remove(this.worldGroup);
-      this.worldGroup.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh) {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
-            disposedGeos.add(mesh.geometry);
-            mesh.geometry.dispose();
-          }
-          // Only dispose local InstancedMesh materials; shared Materials.* belong to MaterialBank
-          if ((obj as THREE.InstancedMesh).isInstancedMesh && !Array.isArray(mesh.material)) {
-            if (mesh.material && !disposedMats.has(mesh.material)) {
-              disposedMats.add(mesh.material);
-              mesh.material.dispose();
-            }
-          }
-        }
-      });
+  private cellKey(cx: number, cz: number): number {
+    return ((cx & 0xffff) << 16) | (cz & 0xffff);
+  }
+
+  private getOrCreateChunkSavedState(chunkKey: string): ChunkSavedState {
+    let state = this.chunkSavedStates.get(chunkKey);
+    if (!state) {
+      state = {
+        lootedIds: new Set<string>(),
+        openedDoorIds: new Set<string>(),
+        unlockedDoorIds: new Set<string>(),
+        explodedBarrelIds: new Set<string>(),
+        collectedLootIds: new Set<string>(),
+        triggeredAlarmIds: new Set<string>(),
+      };
+      this.chunkSavedStates.set(chunkKey, state);
+    }
+    return state;
+  }
+
+  private unloadChunk(key: string): void {
+    const chunk = this.activeChunks.get(key);
+    if (!chunk) return;
+    this.worldRootGroup.remove(chunk.group);
+    chunk.dispose();
+    this.activeChunks.delete(key);
+
+    const chunkAns = this.chunkAnimals.get(key);
+    if (chunkAns) {
+      for (let i = 0; i < chunkAns.length; i++) {
+        this.animalGroup.remove(chunkAns[i].root);
+      }
+      this.chunkAnimals.delete(key);
     }
 
-    this.currentMapItems = items;
-
-    this.flatPads = extractFlatPads(items);
-    const world = buildPostApocalypticWorld(this.scene, this.materials, this.isSoftwareGl, items);
-    this.worldGroup = world.worldGroup;
-    this.streamChunks = [];
-    for (let i = 0; i < this.worldGroup.children.length; i++) {
-      const child = this.worldGroup.children[i];
-      if (child.userData.chunkPos) {
-        this.streamChunks.push(child);
+    for (let i = this.worldLoot.length - 1; i >= 0; i--) {
+      if (this.worldLoot[i].chunkKey === key) {
+        this.scene.remove(this.worldLoot[i].mesh);
+        this.worldLoot.splice(i, 1);
       }
     }
-    this.colliders = world.colliders;
-    this.interactables = world.interactables;
-    this.lightAnchors = world.lightAnchors;
-    this.beaconLight = world.beaconLight;
-    this.minimapBuildings = world.minimapBuildings;
-    this.minimapRoads = world.minimapRoads;
-    this.minimapMarkers = world.minimapMarkers;
-    this.explosiveBarrels = world.explosiveBarrels;
-    this.undergroundZones = world.undergroundZones;
-    this.alarmZones = world.alarmZones;
-    this.lootSpawns = world.lootSpawns;
-    this.workbenchPos = world.workbenchPos;
-    this.smokeAnchors = world.smokeAnchors;
-    this.clearSmokePuffs();
-    this.updateChunkStreaming(true);
+  }
 
-    while (this.animalGroup.children.length > 0) {
-      this.animalGroup.remove(this.animalGroup.children[0]);
-    }
-    this.animals.length = 0;
-    world.animalSpawns.forEach((sp, idx) => {
-      const rig = createAnimalRig(sp.species, this.isSoftwareGl);
-      rig.root.position.set(sp.x, sp.y, sp.z);
-      rig.root.rotation.y = sp.angle;
-      this.animalGroup.add(rig.root);
-      const speed =
-        sp.species === 'bird'
-          ? 6.5
-          : sp.species === 'deer'
-            ? 2.4
-            : sp.species === 'fox'
-              ? 3.1
-              : 1.9;
-      this.animals.push({
-        id: idx + 1,
-        species: sp.species,
-        pos: new THREE.Vector3(sp.x, sp.y, sp.z),
-        homePos: new THREE.Vector3(sp.x, sp.y, sp.z),
-        angle: sp.angle,
-        baseY: sp.y,
-        speed,
-        phase: idx * 1.37,
-        wanderTimer: 1.5 + (idx % 4),
-        idleTimer: sp.species === 'bird' ? 0 : idx % 3 === 0 ? 1.5 : 0,
-        fleeTimer: 0,
-        root: rig.root,
-        headPivot: rig.headPivot,
-        tailPivot: rig.tailPivot,
-        leftWingPivot: rig.leftWingPivot,
-        rightWingPivot: rig.rightWingPivot,
-        legPivots: rig.legPivots,
+  private loadChunk(cx: number, cz: number): void {
+    const key = `${cx},${cz}`;
+    if (this.activeChunks.has(key)) return;
+    const saved = this.chunkSavedStates.get(key);
+    const chunk = buildWorldChunk(cx, cz, this.currentSeedNum, this.materials, this.isSoftwareGl, saved);
+    this.activeChunks.set(key, chunk);
+    this.worldRootGroup.add(chunk.group);
+
+    if (chunk.animalSpawns.length > 0) {
+      const spawned: AnimalEntity[] = [];
+      chunk.animalSpawns.forEach((sp) => {
+        const idx = this.nextAnimalId++;
+        const rig = createAnimalRig(sp.species, this.isSoftwareGl);
+        rig.root.position.set(sp.x, sp.y, sp.z);
+        rig.root.rotation.y = sp.angle;
+        this.animalGroup.add(rig.root);
+        const speed =
+          sp.species === 'bird'
+            ? 6.5
+            : sp.species === 'deer'
+              ? 2.4
+              : sp.species === 'fox'
+                ? 3.1
+                : 1.9;
+        spawned.push({
+          id: idx,
+          species: sp.species,
+          pos: new THREE.Vector3(sp.x, sp.y, sp.z),
+          homePos: new THREE.Vector3(sp.x, sp.y, sp.z),
+          angle: sp.angle,
+          baseY: sp.y,
+          speed,
+          phase: idx * 1.37,
+          wanderTimer: 1.5 + (idx % 4),
+          idleTimer: sp.species === 'bird' ? 0 : idx % 3 === 0 ? 1.5 : 0,
+          fleeTimer: 0,
+          root: rig.root,
+          headPivot: rig.headPivot,
+          tailPivot: rig.tailPivot,
+          leftWingPivot: rig.leftWingPivot,
+          rightWingPivot: rig.rightWingPivot,
+          legPivots: rig.legPivots,
+        });
       });
+      this.chunkAnimals.set(key, spawned);
+    }
+
+    for (let i = 0; i < chunk.lootSpawns.length; i++) {
+      const sp = chunk.lootSpawns[i];
+      if (saved?.collectedLootIds.has(sp.id)) continue;
+      this.spawnLootItem(sp.x, sp.y, sp.z, sp.type, sp.id, key);
+    }
+  }
+
+  private rebuildActiveAggregates(): void {
+    this.colliders = [];
+    this.interactables = [];
+    this.lightAnchors = [];
+    this.explosiveBarrels = [];
+    this.undergroundZones = [];
+    this.alarmZones = [];
+    this.minimapBuildings = [];
+    this.minimapRoads = [];
+    this.minimapMarkers = [];
+    this.smokeAnchors = [];
+    this.animals = [];
+    this.beaconLight = null;
+    this.workbenchPos = new THREE.Vector3(-4, 0, -4);
+
+    this.activeChunks.forEach((chunk) => {
+      for (let i = 0; i < chunk.colliders.length; i++) this.colliders.push(chunk.colliders[i]);
+      for (let i = 0; i < chunk.interactables.length; i++) this.interactables.push(chunk.interactables[i]);
+      for (let i = 0; i < chunk.lightAnchors.length; i++) this.lightAnchors.push(chunk.lightAnchors[i]);
+      for (let i = 0; i < chunk.explosiveBarrels.length; i++) this.explosiveBarrels.push(chunk.explosiveBarrels[i]);
+      for (let i = 0; i < chunk.undergroundZones.length; i++) this.undergroundZones.push(chunk.undergroundZones[i]);
+      for (let i = 0; i < chunk.alarmZones.length; i++) this.alarmZones.push(chunk.alarmZones[i]);
+      for (let i = 0; i < chunk.minimapBuildings.length; i++) this.minimapBuildings.push(chunk.minimapBuildings[i]);
+      for (let i = 0; i < chunk.minimapRoads.length; i++) this.minimapRoads.push(chunk.minimapRoads[i]);
+      for (let i = 0; i < chunk.minimapMarkers.length; i++) this.minimapMarkers.push(chunk.minimapMarkers[i]);
+      for (let i = 0; i < chunk.smokeAnchors.length; i++) this.smokeAnchors.push(chunk.smokeAnchors[i]);
+      if (chunk.beaconLight) this.beaconLight = chunk.beaconLight;
+      if (chunk.workbenchPos) this.workbenchPos = chunk.workbenchPos;
+
+      const chunkAns = this.chunkAnimals.get(chunk.key);
+      if (chunkAns) {
+        for (let i = 0; i < chunkAns.length; i++) this.animals.push(chunkAns[i]);
+      }
     });
 
-    // Spatial hash grid for O(1) broadphase static + dynamic door collider lookups
     this.spatialCells.clear();
     const cs = this.CELL_SIZE;
     for (let i = 0; i < this.colliders.length; i++) {
@@ -514,7 +561,7 @@ export class GameEngine {
       const z1 = Math.floor(c.maxZ / cs);
       for (let cx = x0; cx <= x1; cx++) {
         for (let cz = z0; cz <= z1; cz++) {
-          const key = (cx + 512) * 1024 + (cz + 512);
+          const key = this.cellKey(cx, cz);
           let list = this.spatialCells.get(key);
           if (!list) {
             list = [];
@@ -530,7 +577,7 @@ export class GameEngine {
       const it = this.interactables[i];
       const cx = Math.floor(it.x / cs);
       const cz = Math.floor(it.z / cs);
-      const key = (cx + 512) * 1024 + (cz + 512);
+      const key = this.cellKey(cx, cz);
       let list = this.interactableCells.get(key);
       if (!list) {
         list = [];
@@ -538,8 +585,31 @@ export class GameEngine {
       }
       list.push(it);
     }
+  }
 
-    this.buildMinimapStaticCache();
+  private resetWorldForSeed(seed: number, centerX = 0, centerZ = 0): void {
+    Array.from(this.activeChunks.keys()).forEach((k) => this.unloadChunk(k));
+    this.chunkSavedStates.clear();
+    this.worldLoot.forEach((l) => this.scene.remove(l.mesh));
+    this.worldLoot.length = 0;
+    this.clearSmokePuffs();
+    this.nextAnimalId = 1;
+
+    configureProceduralTerrain(seed);
+    this.lastStreamCamX = 999999;
+    this.lastStreamCamZ = 999999;
+
+    const ccx = Math.round(centerX / CHUNK_SIZE);
+    const ccz = Math.round(centerZ / CHUNK_SIZE);
+    for (let dcx = -2; dcx <= 2; dcx++) {
+      for (let dcz = -2; dcz <= 2; dcz++) {
+        this.loadChunk(ccx + dcx, ccz + dcz);
+      }
+    }
+    this.rebuildActiveAggregates();
+    this.minimapCacheCenterX = 999999;
+    this.minimapCacheCenterZ = 999999;
+    this.buildMinimapStaticCache(centerX, centerZ);
   }
 
   public setMinimapCanvas(el: HTMLCanvasElement | null): void {
@@ -645,6 +715,7 @@ export class GameEngine {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('blur', this.handleWindowBlur);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     document.addEventListener('mousemove', this.handleMouseMove);
@@ -654,11 +725,28 @@ export class GameEngine {
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
   }
 
+  private clearInputs(): void {
+    this.input.keys = {};
+    this.input.moveX = 0;
+    this.input.moveY = 0;
+    this.input.isShooting = false;
+    this.input.flyUp = false;
+    this.input.flyDown = false;
+    this.player.sprinting = false;
+    this.mouseDragLooking = false;
+  }
+
+  private handleWindowBlur = (): void => {
+    this.clearInputs();
+  };
+
   private handleResize = (): void => {
     const w = Math.max(1, this.container.clientWidth || window.innerWidth || 1);
     const h = Math.max(1, this.container.clientHeight || window.innerHeight || 1);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const targetDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(w, h);
   };
 
@@ -754,7 +842,7 @@ export class GameEngine {
 
   public applyLookDelta(dx: number, dy: number): void {
     if (!this.gameState.running || this.gameState.gameOver || this.gameState.modalOpen) return;
-    const sens = this.player.ads ? 0.0028 : 0.0052;
+    const sens = this.player.ads ? 0.0032 : 0.0066;
     this.player.yaw -= dx * sens;
     this.player.pitch -= dy * sens;
     this.player.pitch = Math.max(-Math.PI / 2.1, Math.min(Math.PI / 2.1, this.player.pitch));
@@ -762,7 +850,7 @@ export class GameEngine {
 
   public setModalOpen(open: boolean): void {
     this.gameState.modalOpen = open;
-    this.input.isShooting = false;
+    this.clearInputs();
     if (open && document.pointerLockElement) {
       document.exitPointerLock();
     }
@@ -771,7 +859,7 @@ export class GameEngine {
 
   public setPauseOverlay(open: boolean): void {
     this.gameState.modalOpen = open;
-    this.input.isShooting = false;
+    this.clearInputs();
     if (open && document.pointerLockElement) {
       document.exitPointerLock();
     }
@@ -866,7 +954,7 @@ export class GameEngine {
     if (nextNum === this.currentSeedNum) return;
     this.currentSeedStr = cleanSeed;
     this.currentSeedNum = nextNum;
-    this.rebuildWorld(generateProceduralCityItems(nextNum));
+    this.resetWorldForSeed(nextNum);
     this.sound.playClick();
   }
 
@@ -880,11 +968,8 @@ export class GameEngine {
     this.sound.init();
     const cleanSeed = config.seed.trim() || 'ZONA-4829';
     const nextNum = hashSeedString(cleanSeed);
-    if (nextNum !== this.currentSeedNum || this.currentMapItems.length === 0) {
-      this.currentSeedStr = cleanSeed;
-      this.currentSeedNum = nextNum;
-      this.rebuildWorld(generateProceduralCityItems(nextNum));
-    }
+    this.currentSeedStr = cleanSeed;
+    this.currentSeedNum = nextNum;
     this.difficultyMode = config.difficulty;
     this.startNewGame(config.startTime);
   }
@@ -895,7 +980,7 @@ export class GameEngine {
     this.gameState.gameOver = false;
     this.gameState.modalOpen = false;
     this.player.flyMode = false;
-    this.input.isShooting = false;
+    this.clearInputs();
     this.weapon.weaponPivot.visible = true;
   }
 
@@ -919,6 +1004,9 @@ export class GameEngine {
     this.thrownGrenades.forEach((g) => this.scene.remove(g.mesh));
     this.thrownGrenades.length = 0;
 
+    // Reset dynamic chunk world & persistent container/door/barrel states cleanly around spawn
+    this.resetWorldForSeed(this.currentSeedNum, 0, 12);
+
     // Pick a safe open ground spawn near (0, 12) looking down the North avenue
     let spawnX = 0;
     let spawnZ = 12;
@@ -941,7 +1029,8 @@ export class GameEngine {
     const startReserve = this.difficultyMode === 'nightmare' ? 75 : this.difficultyMode === 'hard' ? 95 : 120;
     const startMedkits = this.difficultyMode === 'nightmare' ? 0 : 1;
 
-    this.player.pos.set(spawnX, 1.7, spawnZ);
+    const spawnY = getTerrainHeight(spawnX, spawnZ) + 1.7;
+    this.player.pos.set(spawnX, spawnY, spawnZ);
     this.player.vel.set(0, 0, 0);
     this.player.yaw = 0.03;
     this.player.pitch = 0.02;
@@ -987,49 +1076,15 @@ export class GameEngine {
     this.gameState.hordeTimer = this.difficultyMode === 'nightmare' ? 24 : 34;
     this.gameState.patrolTimer = this.difficultyMode === 'nightmare' ? 14 : 18;
 
-    for (let i = 0; i < this.minimapBuildings.length; i++) {
-      this.minimapBuildings[i].containerLooted = 0;
-      this.minimapBuildings[i].looted = false;
-    }
+    this.camera.position.copy(this.player.pos);
+    this.updateChunkStreaming(true);
 
-    for (let i = 0; i < this.explosiveBarrels.length; i++) {
-      const b = this.explosiveBarrels[i];
-      b.hp = 50;
-      b.exploded = false;
-      b.mesh.userData.forceHidden = false;
-      b.mesh.visible = true;
-      b.collider.disabled = false;
-    }
-
-    for (let i = 0; i < this.alarmZones.length; i++) {
-      this.alarmZones[i].triggered = false;
-    }
-
-    for (let i = 0; i < this.interactables.length; i++) {
-      const it = this.interactables[i];
-      it.isOpen = false;
-      it.looted = it.kind === 'door' || it.kind === 'campfire';
-      it.locked = Boolean(it.requiredKey);
-      it.animProgress = 0;
-      if (it.kind === 'door' || it.kind === 'fridge' || it.kind === 'safe') {
-        it.pivot.rotation.y = it.closedAngle;
-        if (it.doorCollider) it.doorCollider.disabled = false;
-      } else if (it.kind === 'trunk') {
-        it.pivot.rotation.x = it.closedAngle;
-      } else if (it.kind === 'drawer') {
-        it.pivot.position.set(it.x, it.y, it.z);
-      } else if (it.kind === 'weapon_pickup' || it.kind === 'key_pickup') {
-        it.pivot.visible = true;
-      }
-    }
-
-    this.populateCityLoot();
     const initialZombies = this.difficultyMode === 'nightmare' ? 26 : this.difficultyMode === 'hard' ? 23 : 20;
-    for (let i = 0; i < initialZombies; i++) this.spawnCityZombie(false);
+    for (let i = 0; i < initialZombies; i++) this.spawnCityZombie(true);
     this.spawnPatrolPack(true);
 
     this.updateDayNightCycle(0);
-    this.showBanner(`DIA 1 · SEED ${this.currentSeedStr}`, 'Explore a cidade procedural · [1-4] Armas · [E] Interagir!');
+    this.showBanner(`DIA 1 · SEED ${this.currentSeedStr}`, 'Mundo gerado sob demanda · [1-4] Armas · [E] Interagir!');
     this.emitHud();
   }
 
@@ -1166,7 +1221,15 @@ export class GameEngine {
       this.timeSystem.hour = 6.5;
       this.player.stamina = 100;
       this.setModalOpen(false);
-      this.populateCityLoot();
+      const existingIds = new Set(this.worldLoot.map((l) => l.id).filter(Boolean));
+      this.activeChunks.forEach((chunk) => {
+        this.chunkSavedStates.get(chunk.key)?.collectedLootIds.clear();
+        chunk.lootSpawns.forEach((sp) => {
+          if (!existingIds.has(sp.id)) {
+            this.spawnLootItem(sp.x, sp.y, sp.z, sp.type, sp.id, chunk.key);
+          }
+        });
+      });
       this.showBanner(`DIA ${this.timeSystem.day} · 06:30`, 'Você descansou até o amanhecer. Suprimentos reabastecidos!');
       this.emitHud();
     } else {
@@ -1347,6 +1410,9 @@ export class GameEngine {
       const d = Math.hypot(point.x - a.x, point.z - a.z);
       if (d <= a.radius + extraRadius && Math.abs(point.y - a.y) < 6.5) {
         a.triggered = true;
+        if (a.id) {
+          this.getOrCreateChunkSavedState(a.id.split('_')[0]).triggeredAlarmIds.add(a.id);
+        }
         this.sound.playCarAlarm();
         this.showBanner(a.label.toUpperCase(), 'ALARME DISPARADO! Zumbis próximos foram alertados!');
         this.alertZombiesInRadius(new THREE.Vector3(a.x, a.y, a.z), 40, 16);
@@ -1365,6 +1431,7 @@ export class GameEngine {
   private detonateBarrel(barrel: ExplosiveBarrel): void {
     if (barrel.exploded) return;
     barrel.exploded = true;
+    this.getOrCreateChunkSavedState(barrel.id.split('_')[0]).explodedBarrelIds.add(barrel.id);
     barrel.mesh.userData.forceHidden = true;
     barrel.mesh.visible = false;
     barrel.collider.disabled = true;
@@ -1681,9 +1748,13 @@ export class GameEngine {
 
     // Ground / terrain intersection — skip inside underground zones so tunnel floor shots don't hit surface
     if (!this.isInUnderground(ox, oy - 1.5, oz)) {
+      const endXCheck = ox + dx * maxDist;
+      const endZCheck = oz + dz * maxDist;
       if (
-        Math.max(Math.abs(ox), Math.abs(oz)) <= CITY_HALF_SIZE &&
-        Math.max(Math.abs(ox + dx * maxDist), Math.abs(oz + dz * maxDist)) <= CITY_HALF_SIZE
+        getForestBlend(ox, oz, this.currentSeedNum) <= 0.01 &&
+        getForestBlend(endXCheck, endZCheck, this.currentSeedNum) <= 0.01 &&
+        Math.abs(getTerrainHeight(ox, oz)) < 0.02 &&
+        Math.abs(getTerrainHeight(endXCheck, endZCheck)) < 0.02
       ) {
         if (dy < -1e-5 && oy > 0) {
           const tGround = -oy / dy;
@@ -1697,7 +1768,7 @@ export class GameEngine {
           const px = ox + dx * t;
           const py = oy + dy * t;
           const pz = oz + dz * t;
-          if (py <= getTerrainHeight(px, pz, this.flatPads)) {
+          if (py <= getTerrainHeight(px, pz)) {
             bestT = Math.min(bestT, Math.max(0.05, t - terrainStep * 0.5));
             break;
           }
@@ -1739,7 +1810,7 @@ export class GameEngine {
       const gz = Math.floor(sz / cs);
       for (let cx = Math.max(x0, gx - 1); cx <= Math.min(x1, gx + 1); cx++) {
         for (let cz = Math.max(z0, gz - 1); cz <= Math.min(z1, gz + 1); cz++) {
-          const list = this.spatialCells.get((cx + 512) * 1024 + (cz + 512));
+          const list = this.spatialCells.get(this.cellKey(cx, cz));
           if (!list) continue;
           for (let i = 0; i < list.length; i++) {
             const c = list[i];
@@ -1803,7 +1874,7 @@ export class GameEngine {
     this.checkedColliders.clear();
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
-        const list = this.spatialCells.get((cx + 512) * 1024 + (cz + 512));
+        const list = this.spatialCells.get(this.cellKey(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const c = list[i];
@@ -1847,7 +1918,7 @@ export class GameEngine {
     const pMaxX = x + radius;
     const pMinZ = z - radius;
     const pMaxZ = z + radius;
-    let highestFloor = this.isInUnderground(x, footY, z) ? -5.0 : getTerrainHeight(x, z, this.flatPads);
+    let highestFloor = this.isInUnderground(x, footY, z) ? -5.0 : getTerrainHeight(x, z);
     let ceilingY = Infinity;
     let blocked = false;
 
@@ -1860,7 +1931,7 @@ export class GameEngine {
     this.checkedColliders.clear();
     for (let cx = x0; cx <= x1; cx++) {
       for (let cz = z0; cz <= z1; cz++) {
-        const list = this.spatialCells.get((cx + 512) * 1024 + (cz + 512));
+        const list = this.spatialCells.get(this.cellKey(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const c = list[i];
@@ -1890,18 +1961,13 @@ export class GameEngine {
     let sz = 0;
     let spawnY = 0;
     for (let attempt = 0; attempt < 20; attempt++) {
-      if (nearPlayer) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 24 + Math.random() * 48;
-        sx = THREE.MathUtils.clamp(this.player.pos.x + Math.cos(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
-        sz = THREE.MathUtils.clamp(this.player.pos.z + Math.sin(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
-      } else {
-        sx = (Math.random() - 0.5) * (WORLD_BOUND * 1.6);
-        sz = (Math.random() - 0.5) * (WORLD_BOUND * 1.6);
-      }
-      if (Math.hypot(sx, sz) < 16) continue;
-      if (getCreekInfo(sx, sz, this.flatPads).inWater) continue;
-      const gy = getTerrainHeight(sx, sz, this.flatPads);
+      const angle = Math.random() * Math.PI * 2;
+      const dist = nearPlayer ? 24 + Math.random() * 48 : 30 + Math.random() * 62;
+      sx = THREE.MathUtils.clamp(this.player.pos.x + Math.cos(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
+      sz = THREE.MathUtils.clamp(this.player.pos.z + Math.sin(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
+      if (Math.hypot(sx - this.player.pos.x, sz - this.player.pos.z) < 16) continue;
+      if (getCreekInfo(sx, sz).inWater) continue;
+      const gy = getTerrainHeight(sx, sz);
       const col = this.resolveWorldCollision(sx, gy, sz, 0.45, 1.8);
       if (!col.blocked && col.floorY <= gy + 0.45) {
         spawnY = col.floorY;
@@ -1981,8 +2047,8 @@ export class GameEngine {
       const dist = 34 + Math.random() * 14;
       const sx = THREE.MathUtils.clamp(this.player.pos.x + Math.cos(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
       const sz = THREE.MathUtils.clamp(this.player.pos.z + Math.sin(angle) * dist, -WORLD_BOUND + 4, WORLD_BOUND - 4);
-      if (getCreekInfo(sx, sz, this.flatPads).inWater) continue;
-      const gy = getTerrainHeight(sx, sz, this.flatPads);
+      if (getCreekInfo(sx, sz).inWater) continue;
+      const gy = getTerrainHeight(sx, sz);
       const col = this.resolveWorldCollision(sx, gy, sz, 0.45, 1.8);
       if (!col.blocked && col.floorY <= gy + 0.45) {
         const zClass = classes[i % classes.length];
@@ -2001,55 +2067,41 @@ export class GameEngine {
   }
 
   private spawnPatrolPack(silent = false): void {
-    const routes = [
-      { x: 0, z: -55, yaw: 0 },
-      { x: 0, z: 55, yaw: Math.PI },
-      { x: -55, z: 0, yaw: Math.PI / 2 },
-      { x: 55, z: 0, yaw: -Math.PI / 2 },
-      { x: -163, z: -163, yaw: 0 },
-      { x: 163, z: -163, yaw: Math.PI },
-      { x: -217, z: 109, yaw: Math.PI / 2 },
-      { x: 217, z: -109, yaw: -Math.PI / 2 },
-      { x: 0, z: -271, yaw: 0 },
-      { x: 271, z: 0, yaw: -Math.PI / 2 },
-      { x: -325, z: 55, yaw: Math.PI / 2 },
-      { x: 55, z: 325, yaw: Math.PI },
-    ];
-    const r = routes[Math.floor(Math.random() * routes.length)];
+    const dirAngle = Math.random() * Math.PI * 2;
+    const dist = 42 + Math.random() * 24;
+    const rx = this.player.pos.x + Math.cos(dirAngle) * dist;
+    const rz = this.player.pos.z + Math.sin(dirAngle) * dist;
+    const patrolYaw = Math.atan2(this.player.pos.z - rz, this.player.pos.x - rx);
     for (let i = 0; i < 4; i++) {
-      const px = THREE.MathUtils.clamp(r.x + (Math.random() - 0.5) * 5, -WORLD_BOUND + 6, WORLD_BOUND - 6);
-      const pz = THREE.MathUtils.clamp(r.z + (Math.random() - 0.5) * 5, -WORLD_BOUND + 6, WORLD_BOUND - 6);
+      const px = THREE.MathUtils.clamp(rx + (Math.random() - 0.5) * 5, -WORLD_BOUND + 6, WORLD_BOUND - 6);
+      const pz = THREE.MathUtils.clamp(rz + (Math.random() - 0.5) * 5, -WORLD_BOUND + 6, WORLD_BOUND - 6);
       if (Math.hypot(px - this.player.pos.x, pz - this.player.pos.z) < 18) continue;
-      if (getCreekInfo(px, pz, this.flatPads).inWater) continue;
-      const gy = getTerrainHeight(px, pz, this.flatPads);
+      if (getCreekInfo(px, pz).inWater) continue;
+      const gy = getTerrainHeight(px, pz);
       const col = this.resolveWorldCollision(px, gy, pz, 0.45, 1.8);
       if (!col.blocked && col.floorY <= gy + 0.45) {
         const cls: ZombieClass = i === 0 && Math.random() < 0.35 ? 'runner' : 'walker';
-        this.spawnCityZombie(false, cls);
+        this.spawnCityZombie(true, cls);
         const last = this.zombies[this.zombies.length - 1];
         if (last) {
           last.pos.set(px, col.floorY, pz);
-          last.wanderAngle = r.yaw;
+          last.wanderAngle = patrolYaw;
           last.wanderTimer = 8;
         }
       }
     }
     if (!silent) {
-      this.showBanner('PATRULHA INFECTADA', 'Um grupo errante atravessou as ruas próximas.');
+      this.showBanner('PATRULHA INFECTADA', 'Um grupo errante atravessou as redondezas.');
     }
   }
 
-  private populateCityLoot(): void {
-    this.worldLoot.forEach((l) => this.scene.remove(l.mesh));
-    this.worldLoot.length = 0;
-    this.lootSpawns.forEach((sp) => this.spawnLootItem(sp.x, sp.y, sp.z, sp.type));
-  }
-
-  private spawnLootItem(x: number, y: number, z: number, type: LootType): void {
+  private spawnLootItem(x: number, y: number, z: number, type: LootType, id?: string, chunkKey?: string): void {
     const mesh = createLootMesh(type);
     mesh.position.set(x, y + 0.45, z);
     this.scene.add(mesh);
     this.worldLoot.push({
+      id,
+      chunkKey,
       mesh,
       baseY: y + 0.45,
       type,
@@ -2175,14 +2227,11 @@ export class GameEngine {
       uHor.lerp(_colorB, this.lightningFlash * 0.5);
     }
 
-    const maxAbsCam = Math.max(Math.abs(camBaseX), Math.abs(camBaseZ));
-    const targetForest = THREE.MathUtils.clamp((maxAbsCam - (CITY_HALF_SIZE - 8)) / 36, 0, 1);
+    const targetForest = getForestBlend(camBaseX, camBaseZ, this.currentSeedNum);
     this.forestFactor = dt > 0 ? THREE.MathUtils.damp(this.forestFactor, targetForest, 2.2, dt) : targetForest;
 
-    const creekDist = getCreekDistance(camBaseX, camBaseZ);
-    const pondPos = getWaterfallPondPos();
-    const lagoonProx = Math.max(0, 1 - Math.hypot(camBaseX - pondPos.x, camBaseZ - pondPos.z) / 72);
-    const targetWaterProx = Math.max(Math.max(0, 1 - creekDist / 48), lagoonProx);
+    const creekDist = getCreekDistance(camBaseX, camBaseZ, this.currentSeedNum);
+    const targetWaterProx = Math.max(0, 1 - creekDist / 48);
     this.waterProximity = dt > 0 ? THREE.MathUtils.damp(this.waterProximity, targetWaterProx, 3.0, dt) : targetWaterProx;
 
     (this.scene.background as THREE.Color).copy(uHor);
@@ -2195,16 +2244,16 @@ export class GameEngine {
         (this.scene.background as THREE.Color).lerp(_colorA, forestTint * 0.72);
       }
       this.scene.fog.density =
-        THREE.MathUtils.lerp(0.0046, 0.0096, nightFactor) +
-        sunsetWeight * 0.0004 +
-        this.forestFactor * (0.0014 + nightFactor * 0.0011);
+        THREE.MathUtils.lerp(0.0030, 0.0086, nightFactor) +
+        sunsetWeight * 0.0003 +
+        this.forestFactor * (0.0008 + nightFactor * 0.0010);
     }
 
     // Keep directional shadow frustum texel-snapped around the player to avoid shadow edge shimmer
-    const shadowTexelSize = (32 * 2) / 768;
+    const shadowTexelSize = (32 * 2) / (this.isSoftwareGl ? 512 : 1024);
     const snapX = Math.round(this.player.pos.x / shadowTexelSize) * shadowTexelSize;
     const snapZ = Math.round(this.player.pos.z / shadowTexelSize) * shadowTexelSize;
-    const snapGroundY = getTerrainHeight(snapX, snapZ, this.flatPads);
+    const snapGroundY = getTerrainHeight(snapX, snapZ);
     this.sunLight.target.position.set(snapX, snapGroundY, snapZ);
     if (sunY > -15) {
       this.sunLight.position.set(
@@ -2361,7 +2410,7 @@ export class GameEngine {
 
     const eyeHeight = 1.7;
     const groundCheck = this.resolveWorldCollision(this.player.pos.x, this.player.pos.y - eyeHeight, this.player.pos.z, this.player.radius, this.player.height);
-    const creekInfo = getCreekInfo(this.player.pos.x, this.player.pos.z, this.flatPads);
+    const creekInfo = getCreekInfo(this.player.pos.x, this.player.pos.z);
     const inCreekWater = creekInfo.inWater && groundCheck.floorY < CREEK_WATER_Y + 0.12;
 
     let moveSpeed = this.player.sprinting && this.player.stamina > 0 ? 8.3 : 5.2;
@@ -2883,7 +2932,7 @@ export class GameEngine {
         continue;
       }
 
-      const toxicFloor = getTerrainHeight(tp.mesh.position.x, tp.mesh.position.z, this.flatPads) + 0.05;
+      const toxicFloor = getTerrainHeight(tp.mesh.position.x, tp.mesh.position.z) + 0.05;
       if (tp.life <= 0 || tp.mesh.position.y < toxicFloor) {
         this.spawnVoxelParticles(tp.mesh.position, 0x84cc16, 5);
         this.scene.remove(tp.mesh);
@@ -2942,7 +2991,7 @@ export class GameEngine {
       p.mesh.position.addScaledVector(p.vel, dt);
       const minPFloor = this.isInUnderground(p.mesh.position.x, p.mesh.position.y, p.mesh.position.z)
         ? -4.2
-        : getTerrainHeight(p.mesh.position.x, p.mesh.position.z, this.flatPads);
+        : getTerrainHeight(p.mesh.position.x, p.mesh.position.z);
       if (p.life <= 0 || p.mesh.position.y < minPFloor) {
         this.scene.remove(p.mesh);
         this.particles.splice(i, 1);
@@ -2973,9 +3022,14 @@ export class GameEngine {
       }
     }
 
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
     this.clouds.forEach((c) => {
       c.position.x += dt * 1.1;
-      if (c.position.x > MAP_HALF_SIZE) c.position.x = -MAP_HALF_SIZE;
+      if (c.position.x - camX > MAP_HALF_SIZE) c.position.x -= MAP_HALF_SIZE * 2;
+      if (c.position.x - camX < -MAP_HALF_SIZE) c.position.x += MAP_HALF_SIZE * 2;
+      if (c.position.z - camZ > MAP_HALF_SIZE) c.position.z -= MAP_HALF_SIZE * 2;
+      if (c.position.z - camZ < -MAP_HALF_SIZE) c.position.z += MAP_HALF_SIZE * 2;
     });
   }
 
@@ -3076,7 +3130,7 @@ export class GameEngine {
     const pcz = Math.floor(this.player.pos.z / cs);
     for (let cx = pcx - 1; cx <= pcx + 1; cx++) {
       for (let cz = pcz - 1; cz <= pcz + 1; cz++) {
-        const list = this.interactableCells.get((cx + 512) * 1024 + (cz + 512));
+        const list = this.interactableCells.get(this.cellKey(cx, cz));
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const it = list[i];
@@ -3165,6 +3219,9 @@ export class GameEngine {
       }
       this.player.backpack[item.type]++;
       this.syncBackpackDerived();
+      if (item.id && item.chunkKey) {
+        this.getOrCreateChunkSavedState(item.chunkKey).collectedLootIds.add(item.id);
+      }
       this.sound.playPickup();
       this.callbacks.onScreenFlash('pickup');
       this.showBanner('GUARDADO NA MOCHILA', LOOT_DEFINITIONS[item.type].shortName);
@@ -3176,6 +3233,7 @@ export class GameEngine {
 
     const it = target.interactable;
     if (!it) return;
+    const itChunkKey = it.id.split('_')[0];
 
     if (it.kind === 'campfire') {
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + 25);
@@ -3199,6 +3257,7 @@ export class GameEngine {
     if (it.kind === 'weapon_pickup' && it.weaponId) {
       it.looted = true;
       it.pivot.visible = false;
+      this.getOrCreateChunkSavedState(itChunkKey).lootedIds.add(it.id);
       if (!this.player.unlockedWeapons.includes(it.weaponId)) {
         this.player.unlockedWeapons.push(it.weaponId);
       }
@@ -3216,6 +3275,7 @@ export class GameEngine {
     if (it.kind === 'key_pickup' && it.keyId) {
       it.looted = true;
       it.pivot.visible = false;
+      this.getOrCreateChunkSavedState(itChunkKey).lootedIds.add(it.id);
       if (!this.player.keys.includes(it.keyId)) {
         this.player.keys.push(it.keyId);
       }
@@ -3232,6 +3292,9 @@ export class GameEngine {
         if (hasKey) {
           it.locked = false;
           it.isOpen = true;
+          const st = this.getOrCreateChunkSavedState(itChunkKey);
+          st.unlockedDoorIds.add(it.id);
+          st.openedDoorIds.add(it.id);
           if (it.doorCollider) it.doorCollider.disabled = true;
           this.sound.playUnlock();
           this.showBanner('PORTA DESTRANCADA', `${KEY_LABELS[it.requiredKey!]} utilizada!`);
@@ -3241,6 +3304,9 @@ export class GameEngine {
         if (this.player.activeWeapon === 'crowbar') {
           it.locked = false;
           it.isOpen = true;
+          const st = this.getOrCreateChunkSavedState(itChunkKey);
+          st.unlockedDoorIds.add(it.id);
+          st.openedDoorIds.add(it.id);
           if (it.doorCollider) it.doorCollider.disabled = true;
           this.sound.playUnlock();
           this.showBanner('FORÇADA COM PÉ DE CABRA', 'Você arrombou a porta trancada!');
@@ -3255,6 +3321,9 @@ export class GameEngine {
         return;
       }
       it.isOpen = !it.isOpen;
+      const st = this.getOrCreateChunkSavedState(itChunkKey);
+      if (it.isOpen) st.openedDoorIds.add(it.id);
+      else st.openedDoorIds.delete(it.id);
       this.sound.playClick();
       if (it.doorCollider && it.isOpen) {
         it.doorCollider.disabled = true;
@@ -3265,11 +3334,16 @@ export class GameEngine {
 
     // Drawer, Trunk, Fridge or Safe
     it.isOpen = !it.isOpen;
+    const st = this.getOrCreateChunkSavedState(itChunkKey);
+    if (it.isOpen) st.openedDoorIds.add(it.id);
+    else st.openedDoorIds.delete(it.id);
     this.sound.playClick();
     if (!it.looted) {
       it.looted = true;
+      st.lootedIds.add(it.id);
       if (typeof it.buildingIdx === 'number') {
-        const b = this.minimapBuildings[it.buildingIdx];
+        const activeChunk = this.activeChunks.get(itChunkKey);
+        const b = activeChunk?.minimapBuildings[it.buildingIdx] ?? this.minimapBuildings[it.buildingIdx];
         if (b) {
           b.containerLooted = (b.containerLooted ?? 0) + 1;
           if (b.containerTotal && b.containerLooted >= b.containerTotal) {
@@ -3324,10 +3398,9 @@ export class GameEngine {
     }
   }
 
-  private buildMinimapStaticCache(): void {
+  private buildMinimapStaticCache(centerX: number, centerZ: number): void {
     const scale = this.minimapStaticScale;
-    const halfPx = Math.ceil(MAP_HALF_SIZE * scale);
-    this.minimapStaticHalfPx = halfPx;
+    const halfPx = this.minimapStaticHalfPx;
     const size = halfPx * 2;
     if (!this.minimapStaticCanvas) {
       this.minimapStaticCanvas = document.createElement('canvas');
@@ -3337,60 +3410,32 @@ export class GameEngine {
     const sctx = this.minimapStaticCanvas.getContext('2d');
     if (!sctx) return;
 
-    sctx.fillStyle = '#2d4723';
-    sctx.fillRect(0, 0, size, size);
-    sctx.save();
-    sctx.translate(halfPx, halfPx);
+    this.minimapCacheCenterX = centerX;
+    this.minimapCacheCenterZ = centerZ;
 
-    sctx.fillStyle = '#6c563a';
-    for (let i = 0; i < this.minimapRoads.length; i++) {
-      const r = this.minimapRoads[i];
-      if (r.kind === 'trail') {
-        sctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
+    const step = 5;
+    for (let py = 0; py < size; py += step) {
+      const wz = centerZ + (py - halfPx) / scale;
+      for (let px = 0; px < size; px += step) {
+        const wx = centerX + (px - halfPx) / scale;
+        const wy = getTerrainHeight(wx, wz);
+        const dCreek = getCreekDistance(wx, wz, this.currentSeedNum);
+        if (dCreek < 6.8 && wy < CREEK_WATER_Y + 0.14) {
+          sctx.fillStyle = '#1e7898';
+        } else if (wy < CREEK_WATER_Y + 0.45 && getForestBlend(wx, wz, this.currentSeedNum) > 0.1) {
+          sctx.fillStyle = '#45583a';
+        } else if (wy > 14.0) {
+          sctx.fillStyle = '#536e46';
+        } else if (wy > 6.0) {
+          sctx.fillStyle = '#3f5f34';
+        } else if (wy < -0.5) {
+          sctx.fillStyle = '#253c1d';
+        } else {
+          sctx.fillStyle = Math.abs(wy) < 0.02 ? '#334d28' : '#2e4925';
+        }
+        sctx.fillRect(px, py, step, step);
       }
     }
-    sctx.fillStyle = '#1e7898';
-    for (let i = 0; i < this.minimapRoads.length; i++) {
-      const r = this.minimapRoads[i];
-      if (r.kind === 'creek') {
-        sctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
-      }
-    }
-    sctx.fillStyle = '#4e545e';
-    for (let i = 0; i < this.minimapRoads.length; i++) {
-      const r = this.minimapRoads[i];
-      if (r.kind === 'sidewalk') {
-        sctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
-      }
-    }
-    sctx.fillStyle = '#2d323a';
-    for (let i = 0; i < this.minimapRoads.length; i++) {
-      const r = this.minimapRoads[i];
-      if (r.kind === 'road') {
-        sctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
-      }
-    }
-
-    for (let i = 0; i < this.minimapBuildings.length; i++) {
-      const b = this.minimapBuildings[i];
-      sctx.fillStyle =
-        b.kind === 'hospital'
-          ? '#ef4444'
-          : b.kind === 'police'
-            ? '#3b82f6'
-            : b.kind === 'military'
-              ? '#84cc16'
-              : b.kind === 'special'
-                ? '#10b981'
-                : b.kind === 'house'
-                  ? '#9c8c7e'
-                  : '#b0b8c4';
-      sctx.fillRect(b.x * scale, b.z * scale, b.w * scale, b.d * scale);
-    }
-
-    sctx.fillStyle = '#10b981';
-    sctx.fillRect((this.workbenchPos.x - 2) * scale, (this.workbenchPos.z - 2) * scale, 4 * scale, 4 * scale);
-    sctx.restore();
   }
 
   private drawMinimap(): void {
@@ -3398,6 +3443,13 @@ export class GameEngine {
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    if (
+      !this.minimapStaticCanvas ||
+      Math.hypot(this.player.pos.x - this.minimapCacheCenterX, this.player.pos.z - this.minimapCacheCenterZ) > 32
+    ) {
+      this.buildMinimapStaticCache(this.player.pos.x, this.player.pos.z);
+    }
 
     const w = canvas.width;
     const h = canvas.height;
@@ -3415,7 +3467,54 @@ export class GameEngine {
     ctx.translate(-this.player.pos.x * scale, -this.player.pos.z * scale);
 
     if (this.minimapStaticCanvas) {
-      ctx.drawImage(this.minimapStaticCanvas, -this.minimapStaticHalfPx, -this.minimapStaticHalfPx);
+      ctx.drawImage(
+        this.minimapStaticCanvas,
+        this.minimapCacheCenterX * scale - this.minimapStaticHalfPx,
+        this.minimapCacheCenterZ * scale - this.minimapStaticHalfPx
+      );
+    }
+
+    ctx.fillStyle = '#6c563a';
+    for (let i = 0; i < this.minimapRoads.length; i++) {
+      const r = this.minimapRoads[i];
+      if (r.kind === 'trail') ctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
+    }
+    ctx.fillStyle = '#1e7898';
+    for (let i = 0; i < this.minimapRoads.length; i++) {
+      const r = this.minimapRoads[i];
+      if (r.kind === 'creek') ctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
+    }
+    ctx.fillStyle = '#4e545e';
+    for (let i = 0; i < this.minimapRoads.length; i++) {
+      const r = this.minimapRoads[i];
+      if (r.kind === 'sidewalk') ctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
+    }
+    ctx.fillStyle = '#2d323a';
+    for (let i = 0; i < this.minimapRoads.length; i++) {
+      const r = this.minimapRoads[i];
+      if (r.kind === 'road') ctx.fillRect(r.x * scale, r.z * scale, r.w * scale, r.d * scale);
+    }
+
+    for (let i = 0; i < this.minimapBuildings.length; i++) {
+      const b = this.minimapBuildings[i];
+      ctx.fillStyle =
+        b.kind === 'hospital'
+          ? '#ef4444'
+          : b.kind === 'police'
+            ? '#3b82f6'
+            : b.kind === 'military'
+              ? '#84cc16'
+              : b.kind === 'special'
+                ? '#10b981'
+                : b.kind === 'house'
+                  ? '#9c8c7e'
+                  : '#b0b8c4';
+      ctx.fillRect(b.x * scale, b.z * scale, b.w * scale, b.d * scale);
+    }
+
+    if (this.activeChunks.has('0,0')) {
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect((this.workbenchPos.x - 2) * scale, (this.workbenchPos.z - 2) * scale, 4 * scale, 4 * scale);
     }
 
     // Looted building dim overlay & checkmark
@@ -3557,9 +3656,7 @@ export class GameEngine {
   private getCurrentZoneName(x: number, z: number): string {
     if (this.isInUnderground(x, this.player.pos.y - 1.7, z)) return 'Túnel do Metrô Subterrâneo';
     if (Math.hypot(x, z) < 15) return 'Praça Central · Abrigo';
-    const pondPos = getWaterfallPondPos();
-    if (Math.hypot(x - pondPos.x, z - pondPos.z) < 34) return 'Cachoeira da Floresta';
-    if (getCreekInfo(x, z, this.flatPads).creekDist < 14) {
+    if (getCreekInfo(x, z).creekDist < 14) {
       return 'Riacho da Floresta';
     }
     for (let i = 0; i < this.minimapBuildings.length; i++) {
@@ -3576,12 +3673,13 @@ export class GameEngine {
         return 'Distrito Urbano';
       }
     }
-    if (z < -CITY_HALF_SIZE) return 'Floresta de Secoias · Norte';
-    if (x > CITY_HALF_SIZE) return 'Floresta de Secoias · Leste';
-    if (x < -CITY_HALF_SIZE) return 'Floresta de Secoias · Oeste';
-    if (z > CITY_HALF_SIZE) return 'Floresta & Perímetro Sul';
-    if (Math.abs(x) > 260 || Math.abs(z) > 260) return 'Rodovia Perimetral · Subúrbios';
-    return 'Distrito Urbano';
+    const biome = getChunkBiome(Math.round(x / CHUNK_SIZE), Math.round(z / CHUNK_SIZE), this.currentSeedNum);
+    if (biome === 'plaza') return 'Praça Central · Abrigo';
+    if (biome === 'urban') {
+      return Math.max(Math.abs(x), Math.abs(z)) > CITY_HALF_SIZE ? 'Cidade Satélite' : 'Distrito Urbano';
+    }
+    if (biome === 'highway') return 'Rodovia Perimetral';
+    return 'Floresta de Secoias';
   }
 
   private emitHud(): void {
@@ -3626,7 +3724,7 @@ export class GameEngine {
       day: this.timeSystem.day,
       isNight: this.timeSystem.isNight,
       zoneName: this.getCurrentZoneName(this.player.pos.x, this.player.pos.z),
-      nearWorkbench: distToBench < 3.5,
+      nearWorkbench: this.activeChunks.has('0,0') && distToBench < 3.5,
       interactPrompt: interactTarget
         ? { kind: interactTarget.kind, label: interactTarget.label, sub: interactTarget.sub }
         : null,
@@ -3647,7 +3745,7 @@ export class GameEngine {
     this.gameState.gameOver = true;
     this.gameState.running = false;
     this.player.flyMode = false;
-    this.input.isShooting = false;
+    this.clearInputs();
     this.setModalOpen(false);
     if (document.pointerLockElement) document.exitPointerLock();
     this.callbacks.onGameOver(reason, this.timeSystem.day, this.player.kills);
@@ -3657,43 +3755,84 @@ export class GameEngine {
     const camX = this.camera.position.x;
     const camZ = this.camera.position.z;
     const mode = this.player.flyMode ? 'fly' : 'play';
-    if (!force && mode === this.lastStreamMode && Math.hypot(camX - this.lastStreamCamX, camZ - this.lastStreamCamZ) < 6) {
+    const wideView = mode !== 'play';
+    const radius = wideView ? 3 : 2;
+    const camCx = Math.round(camX / CHUNK_SIZE);
+    const camCz = Math.round(camZ / CHUNK_SIZE);
+
+    let changed = false;
+
+    // 1. Unload distant chunks past radius + 1
+    this.activeChunks.forEach((chunk, key) => {
+      if (Math.abs(chunk.cx - camCx) > radius + 1 || Math.abs(chunk.cz - camCz) > radius + 1) {
+        this.unloadChunk(key);
+        changed = true;
+      }
+    });
+
+    // 2. Collect missing chunks inside active radius and generate closest first (1/frame max unless forced to prevent frame hitches)
+    const missing: Array<{ cx: number; cz: number; d2: number }> = [];
+    for (let cx = camCx - radius; cx <= camCx + radius; cx++) {
+      for (let cz = camCz - radius; cz <= camCz + radius; cz++) {
+        const key = `${cx},${cz}`;
+        if (!this.activeChunks.has(key)) {
+          missing.push({ cx, cz, d2: (cx - camCx) * (cx - camCx) + (cz - camCz) * (cz - camCz) });
+        }
+      }
+    }
+
+    if (missing.length > 0) {
+      missing.sort((a, b) => a.d2 - b.d2);
+      const batch = force ? missing.length : 1;
+      for (let i = 0; i < batch; i++) {
+        this.loadChunk(missing[i].cx, missing[i].cz);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      this.rebuildActiveAggregates();
+    }
+
+    if (
+      !force &&
+      !changed &&
+      mode === this.lastStreamMode &&
+      Math.hypot(camX - this.lastStreamCamX, camZ - this.lastStreamCamZ) < 6
+    ) {
       return;
     }
     this.lastStreamCamX = camX;
     this.lastStreamCamZ = camZ;
     this.lastStreamMode = mode;
 
-    const wideView = mode !== 'play';
-    const terrainDist = wideView ? 420 : 135;
-    const propDist = wideView ? 320 : 92;
-    const foliageDist = wideView ? 120 : 48;
-    const interactDistSq = (wideView ? 220 : 52) ** 2;
-    const shadowDistLimitSq = 68 * 68;
+    const foliageDistSq = (wideView ? 95 : 44) ** 2;
+    const interactDistSq = (wideView ? 180 : 48) ** 2;
+    const shadowDistLimitSq = 54 * 54;
 
-    for (let i = 0; i < this.streamChunks.length; i++) {
-      const obj = this.streamChunks[i];
-      const pos = obj.userData.chunkPos as { x: number; z: number };
-      const rad = (obj.userData.chunkRadius as number) || 48;
-      const baseDist = obj.userData.isTerrainChunk
-        ? terrainDist
-        : obj.userData.isFoliageChunk
-          ? foliageDist
-          : propDist;
-      const limit = baseDist + rad;
-      const dx = pos.x - camX;
-      const dz = pos.z - camZ;
-      const distSq = dx * dx + dz * dz;
-      const visible = !obj.userData.forceHidden && distSq <= limit * limit;
-      obj.visible = visible;
-      if (visible && obj.userData.originallyCastsShadow) {
-        obj.castShadow = !this.isSoftwareGl && !wideView && distSq <= shadowDistLimitSq;
+    this.activeChunks.forEach((chunk) => {
+      const centerX = chunk.cx * CHUNK_SIZE;
+      const centerZ = chunk.cz * CHUNK_SIZE;
+      const distSq = (centerX - camX) ** 2 + (centerZ - camZ) ** 2;
+      const children = chunk.group.children;
+      for (let i = 0; i < children.length; i++) {
+        const obj = children[i];
+        if (obj.userData.isFoliageChunk) {
+          obj.visible = distSq <= foliageDistSq;
+        }
+        if (obj.userData.originallyCastsShadow && !obj.userData.forceHidden) {
+          obj.castShadow = !this.isSoftwareGl && !wideView && distSq <= shadowDistLimitSq;
+        }
       }
-    }
+    });
 
     for (let i = 0; i < this.interactables.length; i++) {
       const it = this.interactables[i];
-      if (!it.pivot || it.pivot === this.worldGroup) continue;
+      if (!it.pivot || it.isBroken) continue;
+      if ((it.kind === 'weapon_pickup' || it.kind === 'key_pickup') && it.looted) {
+        it.pivot.visible = false;
+        continue;
+      }
       const dx = it.x - camX;
       const dz = it.z - camZ;
       it.pivot.visible = dx * dx + dz * dz <= interactDistSq;
@@ -3739,9 +3878,11 @@ export class GameEngine {
         this.updateDayNightCycle(dt * 0.6);
         this.updateAnimals(dt);
         this.updateSmoke(dt);
+        const camX = this.camera.position.x;
+        const camZ = this.camera.position.z;
         this.clouds.forEach((c) => {
           c.position.x += dt * 1.1;
-          if (c.position.x > MAP_HALF_SIZE) c.position.x = -MAP_HALF_SIZE;
+          if (c.position.x - camX > MAP_HALF_SIZE) c.position.x -= MAP_HALF_SIZE * 2;
         });
       }
 
@@ -3790,6 +3931,7 @@ export class GameEngine {
     clearTimeout(this.frameId);
 
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('blur', this.handleWindowBlur);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     document.removeEventListener('mousemove', this.handleMouseMove);

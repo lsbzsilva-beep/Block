@@ -49,7 +49,7 @@ function createVoxelTexture(
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = isBump ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   tex.magFilter = smooth ? THREE.LinearFilter : THREE.NearestFilter;
-  tex.minFilter = smooth ? THREE.LinearMipmapLinearFilter : THREE.NearestMipmapLinearFilter;
+  tex.minFilter = smooth ? THREE.LinearMipmapLinearFilter : THREE.NearestMipmapNearestFilter;
   tex.anisotropy = maxAniso;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -106,6 +106,11 @@ function noisePixel(ctx: CanvasRenderingContext2D, w: number, h: number, colors:
 
 export interface MaterialBank {
   grassGround: THREE.MeshLambertMaterial;
+  forestGround: THREE.MeshLambertMaterial;
+  alpineRockGround: THREE.MeshLambertMaterial;
+  autumnForestGround: THREE.MeshLambertMaterial;
+  ashForestGround: THREE.MeshLambertMaterial;
+  meadowGrass: THREE.MeshLambertMaterial;
   grassBlock: THREE.MeshLambertMaterial[];
   dirt: THREE.MeshLambertMaterial;
   stone: THREE.MeshLambertMaterial;
@@ -114,6 +119,8 @@ export interface MaterialBank {
   roadStripe: THREE.MeshLambertMaterial;
   crosswalk: THREE.MeshLambertMaterial;
   sidewalk: THREE.MeshLambertMaterial;
+  nycSidewalk: THREE.MeshLambertMaterial;
+  plazaMarble: THREE.MeshLambertMaterial;
   curb: THREE.MeshLambertMaterial;
   tileFloor: THREE.MeshLambertMaterial;
   parquetFloor: THREE.MeshLambertMaterial;
@@ -121,9 +128,15 @@ export interface MaterialBank {
   brick: THREE.MeshLambertMaterial;
   darkBrick: THREE.MeshLambertMaterial;
   terracottaBrick: THREE.MeshLambertMaterial;
+  brickCream: THREE.MeshLambertMaterial;
+  brownstoneBrick: THREE.MeshLambertMaterial;
+  limestoneBlock: THREE.MeshLambertMaterial;
+  nycGlassFacade: THREE.MeshLambertMaterial;
+  billboardNeon: THREE.MeshLambertMaterial;
   stuccoBeige: THREE.MeshLambertMaterial;
   stuccoSage: THREE.MeshLambertMaterial;
   stuccoBlue: THREE.MeshLambertMaterial;
+  woodSiding: THREE.MeshLambertMaterial;
   officePanel: THREE.MeshLambertMaterial;
   awningRed: THREE.MeshLambertMaterial;
   wood: THREE.MeshLambertMaterial;
@@ -222,7 +235,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
   materials: MaterialBank;
   zombieAppearances: Record<'walker' | 'runner' | 'brute' | 'spitter', ZombieAppearance[]>;
 } {
-  const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const windUniforms = { uTime: { value: 0 } };
 
   // Crisp 32x32 voxel masonry with chiseled pixel bevels, deep mortar & optional moss overgrowth
@@ -454,30 +467,175 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     return { map, bump };
   }
 
-  // ==================== CRISP 32x32 VOXEL TERRAIN & STREETS ====================
+  // ==================== CRISP 64x64 VOXEL TERRAIN, FOREST FLOOR & STREETS ====================
   const grassTopTex = createVoxelTexture(
-    32,
-    32,
+    64,
+    64,
     (ctx) => {
       const rng = createRng(101);
-      noisePixel(ctx, 32, 32, ['#5b8c36', '#679c40', '#4f7a2d', '#73a649', '#618839'], 102);
-      for (let i = 0; i < 24; i++) {
-        ctx.fillStyle = i % 3 === 0 ? '#786646' : '#7f8a6e';
-        ctx.fillRect(Math.floor(rng() * 32), Math.floor(rng() * 32), 1, 1);
+      noisePixel(ctx, 64, 64, ['#588735', '#63963d', '#4d782d', '#6fa347', '#5d8338'], 102);
+      // Varied grass tufts & clover clusters
+      for (let i = 0; i < 64; i++) {
+        const x = Math.floor(rng() * 64);
+        const y = Math.floor(rng() * 64);
+        ctx.fillStyle = i % 3 === 0 ? '#87b552' : '#76a646';
+        ctx.fillRect(x, y, 1, 2 + Math.floor(rng() * 2));
       }
-      for (let i = 0; i < 36; i++) {
-        ctx.fillStyle = i % 4 === 0 ? '#97bd62' : '#82b553';
-        ctx.fillRect(Math.floor(rng() * 32), Math.floor(rng() * 32), 1, 2);
+      // Subtle soil pebbles & dried blades
+      for (let i = 0; i < 42; i++) {
+        ctx.fillStyle = i % 4 === 0 ? '#6e5c3e' : i % 2 === 0 ? '#798566' : '#859c4a';
+        ctx.fillRect(Math.floor(rng() * 64), Math.floor(rng() * 64), 1 + (i % 2), 1);
       }
     },
-    { repeatX: 110, repeatY: 110, maxAniso }
+    { repeatX: 1, repeatY: 1, maxAniso }
+  );
+
+  // Rich 64x64 woodland forest floor: dark humus soil, moss cushions, pine needles, twigs & pebbles
+  const forestGroundTex = createVoxelTexture(
+    64,
+    64,
+    (ctx) => {
+      const rng = createRng(119);
+      noisePixel(ctx, 64, 64, ['#3f5226', '#4a5e2c', '#364521', '#444d29', '#52472d'], 120);
+      // Organic dark woodland loam & moss patches
+      for (let m = 0; m < 18; m++) {
+        const mx = Math.floor(rng() * 64);
+        const my = Math.floor(rng() * 64);
+        const isMoss = m % 3 !== 0;
+        const radius = 2 + Math.floor(rng() * 3);
+        for (let dy = -radius; dy <= radius; dy++) {
+          for (let dx = -radius; dx <= radius; dx++) {
+            if (dx * dx + dy * dy <= radius * radius && rng() > 0.25) {
+              ctx.fillStyle = isMoss
+                ? rng() > 0.45
+                  ? '#537a32'
+                  : '#426625'
+                : rng() > 0.5
+                  ? '#4d3a24'
+                  : '#3d2e1c';
+              ctx.fillRect((mx + dx + 64) % 64, (my + dy + 64) % 64, 1, 1);
+            }
+          }
+        }
+      }
+      // Crisp pine needles & fallen autumn leaf litter
+      for (let i = 0; i < 85; i++) {
+        const nx = Math.floor(rng() * 62);
+        const ny = Math.floor(rng() * 62);
+        const kind = i % 5;
+        ctx.fillStyle =
+          kind === 0
+            ? '#7c5832'
+            : kind === 1
+              ? '#664829'
+              : kind === 2
+                ? '#8c693a'
+                : kind === 3
+                  ? '#688f3b'
+                  : '#5a5f4c';
+        if (i % 2 === 0) {
+          ctx.fillRect(nx, ny, 2 + (i % 2), 1);
+        } else {
+          ctx.fillRect(nx, ny, 1, 2 + (i % 2));
+        }
+      }
+      // Small forest stones & root flecks
+      for (let i = 0; i < 24; i++) {
+        ctx.fillStyle = i % 2 === 0 ? '#696e67' : '#545852';
+        ctx.fillRect(Math.floor(rng() * 63), Math.floor(rng() * 63), 2, 1);
+      }
+    },
+    { repeatX: 1, repeatY: 1, maxAniso }
+  );
+
+  // Alpine granite rock & gravel ridge ground (for high peaks & mesa plateaus)
+  const alpineRockGroundTex = createVoxelTexture(
+    64,
+    64,
+    (ctx) => {
+      const rng = createRng(131);
+      noisePixel(ctx, 64, 64, ['#686e75', '#5a6068', '#757b82', '#4f555e', '#6f7368'], 132);
+      // Granite fracture seams
+      ctx.fillStyle = '#3b4047';
+      for (let i = 0; i < 14; i++) {
+        const x = Math.floor(rng() * 54);
+        const y = Math.floor(rng() * 62);
+        ctx.fillRect(x, y, 5 + Math.floor(rng() * 8), 1);
+      }
+      // Highland moss & pale lichen flecks
+      for (let i = 0; i < 40; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#5c7542' : i % 2 === 0 ? '#8a9186' : '#808791';
+        ctx.fillRect(Math.floor(rng() * 63), Math.floor(rng() * 63), 1 + (i % 2), 1 + (i % 2));
+      }
+    },
+    { repeatX: 1, repeatY: 1, maxAniso }
+  );
+
+  // Warm autumn oak woodland floor (oak leaf litter, russet soil, amber/red fallen leaves)
+  const autumnForestGroundTex = createVoxelTexture(
+    64,
+    64,
+    (ctx) => {
+      const rng = createRng(141);
+      noisePixel(ctx, 64, 64, ['#5c4e28', '#6b552a', '#4d4423', '#665b2d', '#544023'], 142);
+      for (let m = 0; m < 16; m++) {
+        const mx = Math.floor(rng() * 64);
+        const my = Math.floor(rng() * 64);
+        const r = 2 + Math.floor(rng() * 3);
+        for (let dy = -r; dy <= r; dy++) {
+          for (let dx = -r; dx <= r; dx++) {
+            if (dx * dx + dy * dy <= r * r && rng() > 0.3) {
+              ctx.fillStyle = m % 2 === 0 ? '#5c7a32' : '#7a5228';
+              ctx.fillRect((mx + dx + 64) % 64, (my + dy + 64) % 64, 1, 1);
+            }
+          }
+        }
+      }
+      for (let i = 0; i < 95; i++) {
+        const lx = Math.floor(rng() * 62);
+        const ly = Math.floor(rng() * 62);
+        ctx.fillStyle = i % 4 === 0 ? '#b35a24' : i % 4 === 1 ? '#c7892c' : i % 4 === 2 ? '#8f3f1d' : '#738c38';
+        ctx.fillRect(lx, ly, 2, 1 + (i % 2));
+      }
+    },
+    { repeatX: 1, repeatY: 1, maxAniso }
+  );
+
+  // Charred ash woodland soil (scorched roots, charcoal gravel, sparse moss)
+  const ashForestGroundTex = createVoxelTexture(
+    64,
+    64,
+    (ctx) => {
+      const rng = createRng(151);
+      noisePixel(ctx, 64, 64, ['#3a3936', '#302f2d', '#45423d', '#292826', '#4a4339'], 152);
+      for (let i = 0; i < 42; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#1f1e1c' : i % 2 === 0 ? '#5e564a' : '#4f5e3b';
+        ctx.fillRect(Math.floor(rng() * 62), Math.floor(rng() * 62), 2 + (i % 3), 1);
+      }
+    },
+    { repeatX: 1, repeatY: 1, maxAniso }
+  );
+
+  // Central Park vibrant meadow turf with wildflower flecks
+  const meadowGrassTex = createVoxelTexture(
+    64,
+    64,
+    (ctx) => {
+      const rng = createRng(161);
+      noisePixel(ctx, 64, 64, ['#5c9436', '#67a13e', '#528730', '#71ab46'], 162);
+      for (let i = 0; i < 46; i++) {
+        ctx.fillStyle = i % 4 === 0 ? '#eab308' : i % 4 === 1 ? '#f1f5f9' : '#84bf54';
+        ctx.fillRect(Math.floor(rng() * 63), Math.floor(rng() * 63), 1, 1);
+      }
+    },
+    { repeatX: 1, repeatY: 1, maxAniso }
   );
 
   const grassBumpTex = createVoxelTexture(
     32,
     32,
     (ctx) => fillHeightPixels(ctx, 32, 32, 145, 50, 103),
-    { repeatX: 110, repeatY: 110, maxAniso, isBump: true }
+    { repeatX: 1, repeatY: 1, maxAniso, isBump: true }
   );
 
   const grassSideTex = createVoxelTexture(
@@ -631,12 +789,102 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     { maxAniso }
   );
 
+  const nycSidewalkTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      noisePixel(ctx, 32, 32, ['#6f7580', '#646a75', '#787e8a', '#5a606b'], 218);
+      ctx.fillStyle = '#333842';
+      ctx.fillRect(0, 0, 32, 1);
+      ctx.fillRect(0, 16, 32, 1);
+      ctx.fillRect(0, 0, 1, 32);
+      ctx.fillRect(16, 0, 1, 32);
+      ctx.fillStyle = '#8b929e';
+      ctx.fillRect(1, 1, 14, 1);
+      ctx.fillRect(17, 17, 14, 1);
+      // Manhattan sidewalk grate accent
+      ctx.fillStyle = '#242933';
+      ctx.fillRect(20, 4, 9, 8);
+      ctx.fillStyle = '#4c5463';
+      for (let gx = 21; gx <= 27; gx += 2) ctx.fillRect(gx, 5, 1, 6);
+    },
+    { maxAniso }
+  );
+
+  const plazaMarbleTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      for (let y = 0; y < 32; y += 8) {
+        for (let x = 0; x < 32; x += 8) {
+          ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? '#9aa0a8' : '#747a82';
+          ctx.fillRect(x, y, 8, 8);
+        }
+      }
+      ctx.fillStyle = '#535861';
+      for (let p = 0; p < 32; p += 8) {
+        ctx.fillRect(0, p, 32, 1);
+        ctx.fillRect(p, 0, 1, 32);
+      }
+      ctx.fillStyle = '#47662a';
+      ctx.fillRect(7, 15, 2, 2);
+      ctx.fillRect(23, 23, 2, 2);
+    },
+    { maxAniso }
+  );
+
   // ==================== VOXEL MASONRY, STUCCO & WOOD ====================
   const brickPair = makeVoxelMasonry(32, 4, 2, '#4d4842', ['#7d3a2d', '#6b3125', '#8c4234', '#5c281e'], 301, 4);
   const darkBrickPair = makeVoxelMasonry(32, 4, 2, '#3b3732', ['#612e25', '#52251d', '#6e362b'], 302, 5);
   const terracottaPair = makeVoxelMasonry(32, 4, 2, '#6e6356', ['#a35938', '#914c2e', '#b06340', '#804126'], 303, 3);
+  const brickCreamPair = makeVoxelMasonry(32, 4, 2, '#6e685e', ['#b8aa8f', '#a6987e', '#c4b69b', '#94876f'], 308, 2);
+  const brownstonePair = makeVoxelMasonry(32, 4, 2, '#3d2a22', ['#6b3e2e', '#5c3325', '#784735', '#4f2b1f'], 309, 2);
+  const limestonePair = makeVoxelMasonry(32, 4, 2, '#8b867d', ['#c9c2b2', '#bab3a3', '#d4cdbd', '#ada696'], 310, 1);
   const mossyStonePair = makeVoxelMasonry(32, 4, 2, '#22252b', ['#5c616b', '#4d525c', '#686e78', '#434750'], 304, 15);
   const cobblePair = makeVoxelMasonry(32, 4, 4, '#202329', ['#555a63', '#484d55', '#616770', '#3d414a'], 305, 10);
+
+  const nycGlassFacadeTex = createVoxelTexture(
+    32,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#19222e';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.fillStyle = '#2d4b63';
+      ctx.fillRect(2, 2, 13, 28);
+      ctx.fillRect(17, 2, 13, 28);
+      ctx.fillStyle = '#487699';
+      ctx.fillRect(3, 4, 11, 5);
+      ctx.fillRect(18, 4, 11, 5);
+      ctx.fillStyle = '#7bb4db';
+      ctx.fillRect(4, 5, 4, 2);
+      ctx.fillRect(19, 5, 4, 2);
+      ctx.fillStyle = '#243a4d';
+      ctx.fillRect(2, 18, 28, 2);
+    },
+    { maxAniso }
+  );
+
+  const billboardNeonTex = createVoxelTexture(
+    64,
+    32,
+    (ctx) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, 64, 32);
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(2, 2, 60, 28);
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(5, 5, 54, 10);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('MIDTOWN NY', 32, 13);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 7px monospace';
+      ctx.fillText('METRO · ZONA 01', 32, 25);
+    },
+    { maxAniso }
+  );
 
   const stoneTex = createVoxelTexture(
     32,
@@ -664,6 +912,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
   const blueWallPair = makeVoxelStucco('#1e3866', 327, false, true);
 
   const woodPair = makeVoxelWood('#9a7547', '#593f21', 4, 340);
+  const woodSidingPair = makeVoxelWood('#87968e', '#515e57', 8, 343);
   const darkWoodPair = makeVoxelWood('#63462a', '#362312', 4, 341);
   const parquetPair = makeVoxelWood('#b38856', '#6e4c29', 8, 342);
 
@@ -1550,6 +1799,11 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
   // Vertex colors enabled on batched world geometry for instant zero-cost contact AO!
   const materials: MaterialBank = {
     grassGround: new THREE.MeshLambertMaterial({ map: grassTopTex, vertexColors: true }),
+    forestGround: new THREE.MeshLambertMaterial({ map: forestGroundTex, vertexColors: true }),
+    alpineRockGround: new THREE.MeshLambertMaterial({ map: alpineRockGroundTex, vertexColors: true }),
+    autumnForestGround: new THREE.MeshLambertMaterial({ map: autumnForestGroundTex, vertexColors: true }),
+    ashForestGround: new THREE.MeshLambertMaterial({ map: ashForestGroundTex, vertexColors: true }),
+    meadowGrass: new THREE.MeshLambertMaterial({ map: meadowGrassTex, vertexColors: true }),
     grassBlock: [
       new THREE.MeshLambertMaterial({ map: grassSideTex }),
       new THREE.MeshLambertMaterial({ map: grassSideTex }),
@@ -1577,6 +1831,8 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
       vertexColors: true,
     }),
     sidewalk: new THREE.MeshLambertMaterial({ map: sidewalkTex, vertexColors: true }),
+    nycSidewalk: new THREE.MeshLambertMaterial({ map: nycSidewalkTex, vertexColors: true }),
+    plazaMarble: new THREE.MeshLambertMaterial({ map: plazaMarbleTex, vertexColors: true }),
     curb: new THREE.MeshLambertMaterial({ map: curbTex, vertexColors: true }),
     tileFloor: new THREE.MeshLambertMaterial({ map: tileFloorTex, vertexColors: true }),
     parquetFloor: new THREE.MeshLambertMaterial({ map: parquetPair.map, vertexColors: true }),
@@ -1584,9 +1840,15 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): {
     brick: new THREE.MeshLambertMaterial({ map: brickPair.map, vertexColors: true }),
     darkBrick: new THREE.MeshLambertMaterial({ map: darkBrickPair.map, vertexColors: true }),
     terracottaBrick: new THREE.MeshLambertMaterial({ map: terracottaPair.map, vertexColors: true }),
+    brickCream: new THREE.MeshLambertMaterial({ map: brickCreamPair.map, vertexColors: true }),
+    brownstoneBrick: new THREE.MeshLambertMaterial({ map: brownstonePair.map, vertexColors: true }),
+    limestoneBlock: new THREE.MeshLambertMaterial({ map: limestonePair.map, vertexColors: true }),
+    nycGlassFacade: new THREE.MeshLambertMaterial({ map: nycGlassFacadeTex, vertexColors: true }),
+    billboardNeon: new THREE.MeshLambertMaterial({ map: billboardNeonTex, vertexColors: true }),
     stuccoBeige: new THREE.MeshLambertMaterial({ map: stuccoBeigePair.map, vertexColors: true }),
     stuccoSage: new THREE.MeshLambertMaterial({ map: stuccoSagePair.map, vertexColors: true }),
     stuccoBlue: new THREE.MeshLambertMaterial({ map: stuccoBluePair.map, vertexColors: true }),
+    woodSiding: new THREE.MeshLambertMaterial({ map: woodSidingPair.map, vertexColors: true }),
     officePanel: new THREE.MeshLambertMaterial({ map: officePanelPair.map, vertexColors: true }),
     awningRed: new THREE.MeshLambertMaterial({ map: awningRedTex, vertexColors: true }),
     wood: new THREE.MeshLambertMaterial({ map: woodPair.map, vertexColors: true }),

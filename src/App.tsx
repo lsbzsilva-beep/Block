@@ -255,6 +255,7 @@ export default function App() {
   const joystickZoneRef = useRef<HTMLDivElement | null>(null);
   const joystickKnobRef = useRef<HTMLDivElement | null>(null);
   const joystickTouchIdRef = useRef<number | null>(null);
+  const joystickPointerIdRef = useRef<number | null>(null);
   const lookTouchIdRef = useRef<number | null>(null);
   const lastLookRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastPointerTapRef = useRef<number>(0);
@@ -481,6 +482,12 @@ export default function App() {
     let dy = clientY - cy;
     const maxR = 36;
     const dist = Math.hypot(dx, dy);
+    if (dist < maxR * 0.12) {
+      knob.style.transform = 'translate(0px, 0px)';
+      engine.input.moveX = 0;
+      engine.input.moveY = 0;
+      return;
+    }
     if (dist > maxR) {
       dx = (dx / dist) * maxR;
       dy = (dy / dist) * maxR;
@@ -492,12 +499,45 @@ export default function App() {
 
   const resetJoystick = () => {
     joystickTouchIdRef.current = null;
+    joystickPointerIdRef.current = null;
     if (joystickKnobRef.current) joystickKnobRef.current.style.transform = 'translate(0px, 0px)';
     if (engineRef.current) {
       engineRef.current.input.moveX = 0;
       engineRef.current.input.moveY = 0;
     }
   };
+
+  useEffect(() => {
+    if (screen !== 'playing' || workbenchOpen || backpackOpen) {
+      resetJoystick();
+      lookTouchIdRef.current = null;
+    }
+  }, [screen, workbenchOpen, backpackOpen]);
+
+  useEffect(() => {
+    const handleGlobalReset = () => {
+      resetJoystick();
+      lookTouchIdRef.current = null;
+    };
+    const handleVisibility = () => {
+      if (document.hidden) handleGlobalReset();
+    };
+    const handleTouchReset = (e: TouchEvent) => {
+      if (e.touches.length === 0) {
+        handleGlobalReset();
+      }
+    };
+    window.addEventListener('blur', handleGlobalReset);
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('touchend', handleTouchReset, { passive: true });
+    window.addEventListener('touchcancel', handleTouchReset, { passive: true });
+    return () => {
+      window.removeEventListener('blur', handleGlobalReset);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('touchend', handleTouchReset);
+      window.removeEventListener('touchcancel', handleTouchReset);
+    };
+  }, []);
 
   const hrs = Math.floor(hud.hour);
   const mins = Math.floor((hud.hour - hrs) * 60);
@@ -510,7 +550,7 @@ export default function App() {
       {/* Dedicated WebGL Mount Container */}
       <div
         ref={mountRef}
-        className="fixed inset-0 z-0"
+        className="fixed inset-0 z-0 touch-none select-none"
         onWheel={(e) => {
           if (screen === 'playing' && !workbenchOpen && !backpackOpen) {
             engineRef.current?.adjustGameplayZoom(e.deltaY > 0 ? 5 : -5);
@@ -518,9 +558,15 @@ export default function App() {
         }}
         onTouchStart={(e) => {
           if (screen !== 'playing' || workbenchOpen || backpackOpen) return;
+          const vw = window.innerWidth || 1;
+          const vh = window.innerHeight || 1;
           for (let i = 0; i < e.changedTouches.length; i++) {
             const t = e.changedTouches[i];
-            if (lookTouchIdRef.current === null && t.identifier !== joystickTouchIdRef.current) {
+            if (t.identifier === joystickTouchIdRef.current) continue;
+            // Reserve bottom-left quadrant for movement thumb so slips around the joystick never steal camera look
+            const inBottomLeftJoystickZone = t.clientX < vw * 0.35 && t.clientY > vh * 0.48;
+            if (inBottomLeftJoystickZone) continue;
+            if (lookTouchIdRef.current === null) {
               lookTouchIdRef.current = t.identifier;
               lastLookRef.current = { x: t.clientX, y: t.clientY };
               break;
@@ -548,8 +594,13 @@ export default function App() {
             }
           }
         }}
-        onTouchCancel={() => {
-          lookTouchIdRef.current = null;
+        onTouchCancel={(e) => {
+          for (let i = 0; i < e.changedTouches.length; i++) {
+            if (e.changedTouches[i].identifier === lookTouchIdRef.current) {
+              lookTouchIdRef.current = null;
+              break;
+            }
+          }
         }}
       />
 
@@ -987,37 +1038,71 @@ export default function App() {
           {/* Mobile Left: Single Clean Virtual Joystick */}
           <div
             ref={joystickZoneRef}
-            className="fixed bottom-4 left-4 sm:bottom-6 sm:left-6 w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-white/10 border-2 border-white/30 flex items-center justify-center pointer-events-auto lg:opacity-65"
+            className="touch-none select-none fixed bottom-4 left-4 sm:bottom-6 sm:left-6 w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-white/10 border-2 border-white/30 flex items-center justify-center pointer-events-auto lg:opacity-65"
             onTouchStart={(e) => {
-              e.preventDefault();
               e.stopPropagation();
               if (joystickTouchIdRef.current === null && e.changedTouches.length > 0) {
-                const t = e.changedTouches[0];
-                joystickTouchIdRef.current = t.identifier;
-                updateJoystick(t.clientX, t.clientY);
-              }
-            }}
-            onTouchMove={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              for (let i = 0; i < e.changedTouches.length; i++) {
-                const t = e.changedTouches[i];
-                if (t.identifier === joystickTouchIdRef.current) {
-                  updateJoystick(t.clientX, t.clientY);
-                  break;
-                }
+                joystickTouchIdRef.current = e.changedTouches[0].identifier;
               }
             }}
             onTouchEnd={(e) => {
-              e.preventDefault();
               for (let i = 0; i < e.changedTouches.length; i++) {
                 if (e.changedTouches[i].identifier === joystickTouchIdRef.current) {
-                  resetJoystick();
+                  joystickTouchIdRef.current = null;
                   break;
                 }
               }
             }}
-            onTouchCancel={resetJoystick}
+            onTouchCancel={(e) => {
+              for (let i = 0; i < e.changedTouches.length; i++) {
+                if (e.changedTouches[i].identifier === joystickTouchIdRef.current) {
+                  joystickTouchIdRef.current = null;
+                  break;
+                }
+              }
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              if (joystickPointerIdRef.current === null) {
+                joystickPointerIdRef.current = e.pointerId;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore pointer capture errors on synthetic pointers
+                }
+                updateJoystick(e.clientX, e.clientY);
+              }
+            }}
+            onPointerMove={(e) => {
+              e.stopPropagation();
+              if (e.pointerId === joystickPointerIdRef.current) {
+                updateJoystick(e.clientX, e.clientY);
+              }
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              if (e.pointerId === joystickPointerIdRef.current) {
+                try {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // Ignore release failure
+                }
+                resetJoystick();
+              }
+            }}
+            onPointerCancel={(e) => {
+              if (e.pointerId === joystickPointerIdRef.current) {
+                resetJoystick();
+              }
+            }}
+            onLostPointerCapture={(e) => {
+              if (e.pointerId === joystickPointerIdRef.current) {
+                resetJoystick();
+              }
+            }}
           >
             <div
               ref={joystickKnobRef}
@@ -1026,10 +1111,10 @@ export default function App() {
           </div>
 
           {/* Mobile Right: ONLY 2 Clean Action Buttons (Jump + Shoot) + Clean Ammo Counter */}
-          <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 flex flex-col items-end gap-3 pointer-events-auto">
+          <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 flex flex-col items-end gap-3 pointer-events-none">
             {/* Jump or Fly Ascend/Descend Buttons */}
             {hud.flyMode ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 pointer-events-auto">
                 <button
                   type="button"
                   onPointerDown={(e) => {
@@ -1079,7 +1164,7 @@ export default function App() {
               <button
                 type="button"
                 {...tapHandlers(() => engineRef.current?.jump())}
-                className="touch-none w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
+                className="pointer-events-auto touch-none w-14 h-14 rounded-full bg-white/15 hover:bg-white/25 border-2 border-white/40 flex flex-col items-center justify-center text-white cursor-pointer active:scale-95 shadow-lg lg:opacity-75"
                 title="Pular (Espaço)"
               >
                 <span className="text-xs font-bold tracking-wide">PULAR</span>
@@ -1091,7 +1176,7 @@ export default function App() {
               <button
                 type="button"
                 {...tapHandlers(() => engineRef.current?.triggerReload())}
-                className="touch-none text-right font-mono-hud drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] cursor-pointer pb-1"
+                className="pointer-events-auto touch-none text-right font-mono-hud drop-shadow-[0_2px_3px_rgba(0,0,0,0.95)] cursor-pointer pb-1"
                 title={WEAPON_STATS[hud.activeWeapon].melee ? 'Arma Corpo a Corpo' : 'Recarregar (R)'}
               >
                 {WEAPON_STATS[hud.activeWeapon].melee ? (
@@ -1126,7 +1211,7 @@ export default function App() {
                   if (engineRef.current) engineRef.current.input.isShooting = false;
                 }}
                 onContextMenu={(e) => e.preventDefault()}
-                className="touch-none w-20 h-20 rounded-full bg-white/20 hover:bg-red-700/70 active:bg-red-600/80 border-2 border-white/60 flex flex-col items-center justify-center text-white shadow-xl cursor-pointer active:scale-95 lg:opacity-80"
+                className="pointer-events-auto touch-none w-20 h-20 rounded-full bg-white/20 hover:bg-red-700/70 active:bg-red-600/80 border-2 border-white/60 flex flex-col items-center justify-center text-white shadow-xl cursor-pointer active:scale-95 lg:opacity-80"
                 title="Atirar (Click)"
               >
                 <Flame className="w-7 h-7 text-amber-200" />
